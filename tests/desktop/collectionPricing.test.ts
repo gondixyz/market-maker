@@ -21,8 +21,8 @@ const apiWith = ({ floorPrice = 612n as bigint | null, bids = [] as ApiOrder[] }
 const TRAIT = { type: 'Background', value: 'Blue' };
 
 describe('collectionPricing', () => {
-  test("reads GONDI's step, the floor and the highest collection bid of the page", async () => {
-    const api = apiWith({ bids: [bidAt(100n), bidAt(300n), bidAt(200n)] });
+  test("reads GONDI's step, the floor and the collection's best bid", async () => {
+    const api = apiWith({ bids: [bidAt(300n)] });
 
     expect(await collectionPricing(api, 'decagon', 'gondi')).toEqual({
       priceStep: 10_000n,
@@ -34,6 +34,8 @@ describe('collectionPricing', () => {
       side: 'BID',
       collections: [7],
       orderTypes: ['COLLECTION'],
+      sortBy: [{ field: 'PRICE', order: 'DESC' }],
+      limit: 1,
     });
   });
 
@@ -68,7 +70,7 @@ describe('collectionPricing', () => {
 
   test.each([
     ['a collection bid above every trait bid', [bidAt(500n)], [bidAt(400n)], 500n],
-    ['a trait bid above the collection bids', [bidAt(300n)], [bidAt(450n), bidAt(420n)], 450n],
+    ['a trait bid above the collection bids', [bidAt(300n)], [bidAt(450n)], 450n],
     ['trait bids only', [], [bidAt(420n)], 420n],
   ])(
     "reads a trait's floor and the top bid of its bids and the collection's: %s",
@@ -85,8 +87,11 @@ describe('collectionPricing', () => {
         topBid,
       });
       expect(api.traitMarket.mock.calls[0].slice(0, 2)).toEqual([7, TRAIT]);
-      expect(api.orders.mock.calls.map(([filter]) => filter)).toContainEqual(
-        expect.objectContaining({ traits: [41], orderTypes: ['TRAIT'] }),
+      expect(api.orders.mock.calls.map(([filter]) => filter)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ collections: [7], orderTypes: ['COLLECTION'], limit: 1 }),
+          expect.objectContaining({ traits: [41], orderTypes: ['TRAIT'], limit: 1 }),
+        ]),
       );
     },
   );

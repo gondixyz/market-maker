@@ -5,9 +5,6 @@ import type { GondiApi, OrdersFilter } from '../../gondi/api';
 import { WETH } from '../../gondi/market';
 import { OPENSEA_PRICE_STEP } from '../../opensea/market';
 
-/** How many of the top bids of a book are read to find the highest one. */
-const TOP_BIDS_PAGE = 50;
-
 /**
  * The `slug` collection's price step on `venue`, its floor (the cheapest ETH or WETH listing) and
  * its top bid (the highest WETH collection bid on any marketplace GONDI indexes), in wei; `null`
@@ -43,7 +40,7 @@ export const collectionPricing = async (
           ...book,
           currencies: [WETH],
           sortBy: [{ field: 'PRICE', order: 'DESC' }],
-          limit: TOP_BIDS_PAGE,
+          limit: 1,
         }),
       ),
     ).then(
