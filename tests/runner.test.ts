@@ -921,12 +921,12 @@ describe('Runner with an OpenSea listing', () => {
     await runner.round();
 
     expect(openSea.placedMirrors.map(({ scope, price }) => [scope.tokenId, price])).toEqual([
-      [1n, eth('10.4895')],
-      [2n, eth('10.4895')],
+      [1n, eth('10.49')],
+      [2n, eth('10.49')],
     ]);
     expect(reports).toEqual([
-      { status: 'listed', taskId: 'pudgy-all', tokenId: 1n, price: eth('10.4895') },
-      { status: 'listed', taskId: 'pudgy-all', tokenId: 2n, price: eth('10.4895') },
+      { status: 'listed', taskId: 'pudgy-all', tokenId: 1n, price: eth('10.49') },
+      { status: 'listed', taskId: 'pudgy-all', tokenId: 2n, price: eth('10.49') },
     ]);
   });
 
@@ -954,8 +954,8 @@ describe('Runner with an OpenSea listing', () => {
     await runner.round();
 
     expect(openSea.placedMirrors.map((listing) => listing.price)).toEqual([
-      eth('10.2897'),
-      eth('9.7747'),
+      eth('10.29'),
+      eth('9.775'),
     ]);
     expect(openSea.cancelledMirrors).toEqual(['mirror-100']);
   });

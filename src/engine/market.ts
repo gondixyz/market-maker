@@ -175,7 +175,7 @@ export type MirrorListing = {
  * whose listings are signed off-chain and cancelled off-chain, so mirroring one costs no gas.
  */
 export type MirrorVenue = {
-  /** The grid the venue takes listing prices on. */
+  /** The finest step the venue takes listing prices on (`listingStep` adds its significant digits). */
   readonly priceStep: bigint;
   /** The wallet's live listings of the collection's items on the venue. */
   mirrorListings(slug: string): Promise<MirrorListing[]>;
