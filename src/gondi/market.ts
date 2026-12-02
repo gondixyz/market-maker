@@ -28,6 +28,7 @@ import type {
   SaleTerms,
   Trait,
 } from '../engine/market';
+import { wethBidStep } from '../engine/priceStep';
 import {
   type ApiOrder,
   type CollectionMarket,
@@ -270,7 +271,6 @@ const closedReadStart = (read: ClosedBidsRead) =>
  * must count at once, or `maxItems` would let the task buy one more.
  */
 export class GondiMarket implements Market, LoanVenue {
-  private readonly priceSteps = new Map<number, bigint>();
   private readonly collectionIds = new Map<string, number>();
   private readonly listingCollections = new Map<string, ListingCollection>();
   private readonly nftIds = new Map<string, number>();
@@ -280,7 +280,7 @@ export class GondiMarket implements Market, LoanVenue {
   /**
    * `priceApi` is where market prices are read: the floor, the best competing bid, the lowest
    * competing listing and ETH's USD price. It defaults to `api`, which serves everything else (the
-   * wallet's own orders, holdings and sales, price steps and fees); a separate one lets a test
+   * wallet's own orders, holdings and sales, and fees); a separate one lets a test
    * stack trade at another deployment's prices, live or replayed (`PriceReplay`), matching
    * collections by slug since ids differ.
    */
@@ -389,10 +389,9 @@ export class GondiMarket implements Market, LoanVenue {
     if (ownBook.traitId !== undefined && scope.kind === 'trait') {
       this.traitIds.set(traitKey(scope.slug, scope.trait), ownBook.traitId);
     }
-    const [competing, ownBids, priceStep, held, balance, allowance] = await Promise.all([
+    const [competing, ownBids, held, balance, allowance] = await Promise.all([
       this.competingBook(priceBook.competing, scope.levels ?? 1),
       this.ownBids(ownBook, since),
-      this.priceStep(market.collectionId),
       this.held(scope, market.contractAddress),
       this.gondi.currencyBalance({ tokenAddress: WETH }),
       this.gondi.currencyAllowance({ tokenAddress: WETH, to: SEAPORT }),
@@ -403,7 +402,7 @@ export class GondiMarket implements Market, LoanVenue {
       bestCompetingBidOnGondi: competing.bestOnGondi,
       competingBidLevels: competing.levels,
       ownBids,
-      priceStep,
+      priceStep: wethBidStep,
       held,
       balance,
       allowance,
@@ -963,13 +962,5 @@ export class GondiMarket implements Market, LoanVenue {
       if (page.nextCursor === null || recent.length < page.orders.length) return closed;
       after = page.nextCursor;
     }
-  }
-
-  private async priceStep(collectionId: number) {
-    const cached = this.priceSteps.get(collectionId);
-    if (cached !== undefined) return cached;
-    const wethStep = await this.api.priceStep(collectionId);
-    this.priceSteps.set(collectionId, wethStep);
-    return wethStep;
   }
 }

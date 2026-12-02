@@ -17,6 +17,7 @@ import type {
   OwnLoanOffer,
   SaleTerms,
 } from '../src/engine/market';
+import { flatPriceStep } from '../src/engine/priceStep';
 import { type BidTask, type ListingTask, parseTasksFile } from '../src/engine/task';
 
 export const eth = (amount: string) => parseEther(amount);
@@ -24,7 +25,7 @@ export const eth = (amount: string) => parseEther(amount);
 export const snapshotOf = (overrides: Partial<BidSnapshot> = {}): BidSnapshot => ({
   floorPrice: eth('10'),
   bestCompetingBid: eth('8'),
-  priceStep: eth('0.01'),
+  priceStep: flatPriceStep(eth('0.01')),
   ownBids: [],
   held: 0,
   balance: eth('100'),

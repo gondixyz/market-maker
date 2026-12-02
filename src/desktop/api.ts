@@ -122,11 +122,11 @@ export interface DesktopApi {
   /** The pickable collections whose name or slug `query` matches, most traded first. */
   searchCollections(query: string): Promise<CollectionOption[]>;
   /**
-   * The `slug` collection's price step on `venue`, its floor and its top bid, or, with a `trait`,
+   * The price step at the `slug` collection's floor, its floor and its top bid, or, with a `trait`,
    * the trait's floor and the top bid an item with it sells into; rejects for a collection or trait
    * GONDI does not know.
    */
-  collectionPricing(slug: string, venue: Venue, trait?: Trait): Promise<CollectionPricing>;
+  collectionPricing(slug: string, trait?: Trait): Promise<CollectionPricing>;
   /** The traits of the collection `slug` names, each value once, for a trait bid to pick from. */
   collectionTraits(slug: string): Promise<Trait[]>;
   /** The stored key's wallet's GONDI name and picture; rejects without a key. */

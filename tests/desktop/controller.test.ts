@@ -7,7 +7,7 @@ import { INVOKE_CHANNELS } from '../../src/desktop/api';
 import { type ControllerDependencies, DesktopController } from '../../src/desktop/main/controller';
 import { type HandlerRegistry, registerHandlers } from '../../src/desktop/main/handlers';
 import type { TelemetryEvent } from '../../src/desktop/main/telemetry';
-import type { Market, Venue } from '../../src/engine/market';
+import type { Market, Trait } from '../../src/engine/market';
 import { VenueMarket } from '../../src/engine/venueMarket';
 import { OPENSEA_CONDUIT } from '../../src/opensea/market';
 import { bidOf, FakeMarket, listingTaskJson, tasksFileOf } from '../fakeMarket';
@@ -103,7 +103,7 @@ const setup = ({
     pickableCollections: mock(async (_searchTerm?: string) => [
       { slug: 'azuki', name: 'Azuki', image: null },
     ]),
-    collectionPricingOf: mock(async (_slug: string, _venue: Venue) => ({
+    collectionPricingOf: mock(async (_slug: string, _trait?: Trait) => ({
       priceStep: 10_000_000_000_000_000n,
       floor: null as bigint | null,
       topBid: null as bigint | null | undefined,
@@ -374,18 +374,18 @@ describe('DesktopController', () => {
       topBid: 300_000_000_000_000n,
     }));
 
-    expect(await controller.collectionPricing(' azuki ', 'gondi')).toEqual({
+    expect(await controller.collectionPricing(' azuki ')).toEqual({
       priceStep: '0.01',
       floor: '0.000612',
       topBid: '0.0003',
     });
-    expect(dependencies.collectionPricingOf).toHaveBeenCalledWith('azuki', 'gondi', undefined);
+    expect(dependencies.collectionPricingOf).toHaveBeenCalledWith('azuki', undefined);
   });
 
   test('reads a collection with nothing listed or bid as having no floor or top bid', async () => {
     const { controller } = setup();
 
-    expect(await controller.collectionPricing('azuki', 'opensea')).toEqual({
+    expect(await controller.collectionPricing('azuki')).toEqual({
       priceStep: '0.01',
       floor: null,
       topBid: null,
@@ -400,7 +400,7 @@ describe('DesktopController', () => {
       topBid: undefined,
     }));
 
-    const pricing = await controller.collectionPricing('azuki', 'gondi');
+    const pricing = await controller.collectionPricing('azuki');
 
     expect(pricing).toMatchObject({ priceStep: '0.01', floor: '0.000612' });
     expect(pricing.topBid).toBeUndefined();

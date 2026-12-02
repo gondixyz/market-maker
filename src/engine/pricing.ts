@@ -1,23 +1,25 @@
 import { basisPoints, BPS, percentOf } from './basisPoints';
 import type { BidSnapshot } from './market';
+import {
+  ceilToStep,
+  floorToStep,
+  type PriceStep,
+  stepAbove,
+  stepBelow,
+  stepsAbove,
+  stepsBelow,
+} from './priceStep';
 import { belowBy } from './reference';
 import type { BidTask, PricingRule } from './task';
-
-const floorToStep = (price: bigint, step: bigint) => (step > 0n ? price - (price % step) : price);
-
-const ceilToStep = (price: bigint, step: bigint) => {
-  const floored = floorToStep(price, step);
-  return floored === price ? price : floored + step;
-};
 
 /**
  * `percent` above the best competing bid, rounded up onto the step so rounding never takes it
  * below that share, and at least one step above the bid so a small share still outbids it.
  */
-const outbidByPercent = (bestCompetingBid: bigint, percent: number, step: bigint) => {
+const outbidByPercent = (bestCompetingBid: bigint, percent: number, priceStep: PriceStep) => {
   const raised = (bestCompetingBid * (BPS + basisPoints(percent)) + BPS - 1n) / BPS;
-  const stepped = ceilToStep(raised, step);
-  const nextStep = bestCompetingBid + step;
+  const stepped = ceilToStep(raised, priceStep);
+  const nextStep = stepAbove(bestCompetingBid, priceStep);
   return stepped > nextStep ? stepped : nextStep;
 };
 
@@ -25,8 +27,8 @@ const outbidByPercent = (bestCompetingBid: bigint, percent: number, step: bigint
  * The `steps`-th price step strictly below the floor: one step is the highest price a bid can take
  * without reaching the cheapest listing. Without a price step it is the floor itself.
  */
-const stepsBelowFloor = (floorPrice: bigint, steps: number, step: bigint) =>
-  ceilToStep(floorPrice, step) - step * BigInt(steps);
+const stepsBelowFloor = (floorPrice: bigint, steps: number, priceStep: PriceStep) =>
+  stepsBelow(ceilToStep(floorPrice, priceStep), steps, priceStep);
 
 const ruleBidPrice = (rule: PricingRule, snapshot: BidSnapshot, minPrice: bigint) => {
   switch (rule.mode) {
@@ -40,7 +42,7 @@ const ruleBidPrice = (rule: PricingRule, snapshot: BidSnapshot, minPrice: bigint
     case 'outbid':
       if (snapshot.bestCompetingBid === null) return minPrice;
       return rule.percent === undefined
-        ? snapshot.bestCompetingBid + snapshot.priceStep * BigInt(rule.steps)
+        ? stepsAbove(snapshot.bestCompetingBid, rule.steps, snapshot.priceStep)
         : outbidByPercent(snapshot.bestCompetingBid, rule.percent, snapshot.priceStep);
     case 'level':
       return snapshot.competingBidLevels?.[rule.level - 1] ?? null;
@@ -68,7 +70,10 @@ const bidCeiling = (task: BidTask, snapshot: BidSnapshot, referencePrice: bigint
   }
   if (task.behindGondi && snapshot.bestCompetingBidOnGondi && bestCompetingBid !== null) {
     caps.push(
-      lowestOf([belowBy(bestCompetingBid, task.behindGondi.percent), bestCompetingBid - priceStep]),
+      lowestOf([
+        belowBy(bestCompetingBid, task.behindGondi.percent),
+        stepBelow(bestCompetingBid, priceStep),
+      ]),
     );
   }
   return lowestOf(caps);

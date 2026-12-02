@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { decideExit, EXIT_GAS_UNITS, type ExitHoldReason, resalePrice } from '../src/engine/exit';
+import { flatPriceStep } from '../src/engine/priceStep';
 import { eth, listingTaskJson, tasksFileOf } from './fakeMarket';
 
 const NOW = new Date('2030-01-02T12:00:00Z');
@@ -144,7 +145,7 @@ describe('resalePrice', () => {
       marginPercent: 2,
       floorPrice: eth('3'),
       maxPrice: eth('5'),
-      priceStep: eth('0.01'),
+      priceStep: flatPriceStep(eth('0.01')),
       ...overrides,
     });
 

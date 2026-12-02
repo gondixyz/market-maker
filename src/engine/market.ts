@@ -1,5 +1,7 @@
 import type { Address } from 'viem';
 
+import type { PriceStep } from './priceStep';
+
 /** The marketplaces a bid can be posted on. */
 export const VENUES = ['gondi', 'opensea'] as const;
 export type Venue = (typeof VENUES)[number];
@@ -61,8 +63,8 @@ export type BidSnapshot = {
    * `levels` when the book holds them, which `level` pricing joins.
    */
   competingBidLevels?: bigint[];
-  /** The price grid the marketplace accepts bids on; `0n` when it has none. */
-  priceStep: bigint;
+  /** The price grid the marketplace accepts bids on: the step a bid at each price takes. */
+  priceStep: PriceStep;
   /** The wallet's bids on the scope: active ones, and those filled since `since`. */
   ownBids: OwnBid[];
   /** How many items the bid can fill with the wallet holds now. */
