@@ -4,6 +4,7 @@ import {
   ceilToStep,
   flatPriceStep,
   floorToStep,
+  openSeaListingStep,
   stepAbove,
   stepBelow,
   stepsBelow,
@@ -21,6 +22,17 @@ describe('wethBidStep', () => {
     ['5.899', '0.01'],
   ])('a bid at %s steps by %s', (price, step) => {
     expect(wethBidStep(eth(price))).toBe(eth(step));
+  });
+});
+
+describe('openSeaListingStep', () => {
+  test.each([
+    ['0.05, under the four-decimal cap', '0.05', '0.0001'],
+    ['0.5, at the fourth decimal', '0.5', '0.0001'],
+    ['2.5, at the fourth significant digit', '2.5', '0.001'],
+    ['25, at the fourth significant digit', '25', '0.01'],
+  ])('%s', (_name, price, step) => {
+    expect(openSeaListingStep(eth(price))).toBe(eth(step));
   });
 });
 

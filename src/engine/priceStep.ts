@@ -34,6 +34,20 @@ export const wethBidStep: PriceStep = (price) =>
   (WETH_BID_TIERS.find(({ from }) => price >= from) ?? WETH_BID_TIERS[WETH_BID_TIERS.length - 1])
     .step;
 
+/** The finest step the bot lists on OpenSea at: 0.0001 ETH. */
+const OPENSEA_LISTING_FINEST_STEP = WEI_PER_ETH / 10_000n;
+
+/**
+ * The step a listing at `price` takes on OpenSea: its fourth significant digit (so at most four
+ * decimals from 0.1 up), never finer than 0.0001. Below 0.1 OpenSea takes more decimals than that
+ * (0.01234), so a price on 0.0001 is still one it takes. A price carried into the next digit lands
+ * on a power of ten, which every step divides. OpenSea documents no step for listings.
+ */
+export const openSeaListingStep: PriceStep = (price) => {
+  const significant = 10n ** BigInt(Math.max(price.toString().length - 4, 0));
+  return significant > OPENSEA_LISTING_FINEST_STEP ? significant : OPENSEA_LISTING_FINEST_STEP;
+};
+
 /** `price` rounded down onto its step. */
 export const floorToStep = (price: bigint, priceStep: PriceStep) => {
   const step = priceStep(price);
