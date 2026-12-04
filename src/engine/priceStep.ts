@@ -28,7 +28,7 @@ const WETH_BID_TIERS: readonly { from: bigint; step: bigint }[] = [
  * from 0.100 to 0.999 and 2 from 1.00 (https://docs.opensea.io/changelog/api-changes, "Offer
  * Precision Changes"); it refuses an off-step offer with "Bids at this price are not allowed".
  * GONDI holds bids to the same table and rejects an off-step one (the backend's
- * `compute_bid_step`, behind its `bid_steps` flag, on in production).
+ * `compute_bid_step`).
  */
 export const wethBidStep: PriceStep = (price) =>
   (WETH_BID_TIERS.find(({ from }) => price >= from) ?? WETH_BID_TIERS[WETH_BID_TIERS.length - 1])
