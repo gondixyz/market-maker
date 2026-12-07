@@ -24,6 +24,12 @@ describe('parseTasksFile', () => {
     ['a ladder of more than 10 offers', { ladder: { offers: 11, spacing: '0.01' } }],
     ['a ladder without a spacing', { ladder: { offers: 3 } }],
     ['a ladder spacing of zero', { ladder: { offers: 3, spacing: '0' } }],
+    ['a ladder gap of zero levels', { ladder: { offers: 3, gapLevels: 0 } }],
+    ['a ladder gap of more than 100 levels', { ladder: { offers: 3, gapLevels: 101 } }],
+    [
+      'a ladder with both a spacing and a gap',
+      { ladder: { offers: 3, spacing: '0.01', gapLevels: 5 } },
+    ],
     [
       'an outbid by both steps and a percentage',
       { pricing: { mode: 'outbid', steps: 1, percent: 1 } },
@@ -115,6 +121,13 @@ describe('parseTasksFile ladder', () => {
     expect(taskOf({ ladder: { offers: 5, spacing: '0.02' } }).ladder).toEqual({
       offers: 5,
       spacing: eth('0.02'),
+    });
+  });
+
+  test('reads a gap in grid levels', () => {
+    expect(taskOf({ ladder: { offers: 10, gapLevels: 5 } }).ladder).toEqual({
+      offers: 10,
+      gapLevels: 5,
     });
   });
 

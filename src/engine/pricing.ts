@@ -102,12 +102,41 @@ export const targetBidPrice = (
 };
 
 /**
+ * The highest offer under `top` on a multiple of `spacing`, at least one spacing below it, and the
+ * next multiples down from there: `count` prices, before rounding onto the step.
+ */
+const spacedBelow = (top: bigint, spacing: bigint, count: number) => {
+  const oneSpacingBelowTop = top - spacing;
+  const highestBelowTop = oneSpacingBelowTop - (oneSpacingBelowTop % spacing);
+  return Array.from({ length: count }, (_, index) => highestBelowTop - BigInt(index) * spacing);
+};
+
+/**
+ * `count` consecutive grid prices under `top`, the highest on a multiple of `gapLevels` levels and
+ * at least `gapLevels` levels below it, so it lands between `gapLevels` and `2 × gapLevels - 1`
+ * levels under the top and stays put while the top moves within that block.
+ */
+const levelsBelow = (top: bigint, gapLevels: number, count: number, priceStep: PriceStep) => {
+  const gapBelowTop = stepsBelow(top, gapLevels, priceStep);
+  const block = BigInt(gapLevels) * priceStep(gapBelowTop);
+  const highestBelowTop = block > 0n ? gapBelowTop - (gapBelowTop % block) : gapBelowTop;
+  return Array.from({ length: count }).reduce<bigint[]>(
+    (prices, _, index) => [
+      ...prices,
+      index === 0 ? highestBelowTop : stepBelow(prices[index - 1], priceStep),
+    ],
+    [],
+  );
+};
+
+/**
  * The prices a task's offers should sit at now, best first: the `targetBidPrice` and, with a
- * `ladder`, its other offers on the multiples of `spacing` from at least one spacing below it, rounded down
- * onto the price step, without repeats and none under `minPrice`. Lower offers stay on the same
- * grid while the top price moves within one spacing, so such a move replaces only the top offer.
- * Empty when there is no target price. `referencePrice` is the task's smoothed floor, for a
- * `reference`.
+ * `ladder`, its other offers below it, rounded down onto the price step, without repeats and none
+ * under `minPrice`. A `spacing` ladder puts them on the multiples of `spacing` from at least one
+ * spacing below the top; a `gapLevels` ladder on consecutive grid levels from at least `gapLevels`
+ * levels below it. Either way the lower offers stay where they are while the top moves within that
+ * gap, so such a move replaces only the top offer. Empty when there is no target price.
+ * `referencePrice` is the task's smoothed floor, for a `reference`.
  */
 export const ladderPrices = (
   task: BidTask,
@@ -117,12 +146,14 @@ export const ladderPrices = (
   const top = targetBidPrice(task, snapshot, referencePrice);
   if (top === null) return [];
   if (!task.ladder) return [top];
-  const { offers, spacing } = task.ladder;
-  const oneSpacingBelowTop = top - spacing;
-  const highestBelowTop = oneSpacingBelowTop - (oneSpacingBelowTop % spacing);
+  const { offers, spacing, gapLevels } = task.ladder;
+  const below =
+    spacing !== undefined
+      ? spacedBelow(top, spacing, offers - 1)
+      : levelsBelow(top, gapLevels, offers - 1, snapshot.priceStep);
   const lowest = ceilToStep(task.minPrice, snapshot.priceStep);
-  const lower = Array.from({ length: offers - 1 }, (_, index) =>
-    floorToStep(highestBelowTop - BigInt(index) * spacing, snapshot.priceStep),
-  ).filter((price) => price > 0n && price >= lowest && price < top);
+  const lower = below
+    .map((price) => floorToStep(price, snapshot.priceStep))
+    .filter((price) => price > 0n && price >= lowest && price < top);
   return [top, ...new Set(lower)];
 };
