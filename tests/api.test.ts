@@ -332,6 +332,7 @@ describe('GondiApi', () => {
       currencyAddress: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
       sender: '0x51cc553bc43c6836e6331c3b9650fbd3474f9eb3',
       receiver: '0xe9d93cfb3d9e2b2c9af8a80888a0e93cc4ddb397',
+      marketPlace: 'MarketPlace.Native',
       timestamp: '2026-11-04T20:27:23+00:00',
       nft: { tokenId: '7918', collection: { slug: 'argonauts' } },
     } as const;

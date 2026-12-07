@@ -103,7 +103,7 @@ const HELD_NFTS_QUERY = `query heldNfts($slug: String!, $owner: Address!, $after
 const SALES_QUERY = `query sales($users: [Address!], $fromTimestamp: Int, $after: String) {
   sales: listSales(users: $users, fromTimestamp: $fromTimestamp, after: $after, first: 100,
     sortBy: [{ field: TIMESTAMP, order: ASC }]) {
-    edges { node { price currencyAddress sender receiver timestamp
+    edges { node { price currencyAddress sender receiver marketPlace timestamp
       nft { tokenId collection { slug } } } }
     pageInfo { hasNextPage endCursor }
   }
@@ -198,6 +198,7 @@ const sale = z.object({
   currencyAddress: address,
   sender: address,
   receiver: address,
+  marketPlace: z.string(),
   timestamp: date,
   nft: z.object({ tokenId: amount, collection: z.object({ slug: z.string() }) }),
 });

@@ -81,7 +81,7 @@ describe('metricsText', () => {
       'market_maker_fill_volume_eth{collection="pudgypenguins",side="buy"} 10.45',
     );
     expect(lines).toContain(
-      'market_maker_fill_price_eth{collection="pudgypenguins",side="buy",token_id="1",filled_at="2030-01-01T00:00:00.000Z"} 10.45',
+      'market_maker_fill_price_eth{collection="pudgypenguins",side="buy",token_id="1",filled_at="2030-01-01T00:00:00.000Z",marketplace="",wallet="",counterparty=""} 10.45',
     );
     expect(lines.some((line) => line.startsWith('market_maker_order_price_eth'))).toBe(false);
   });
@@ -222,6 +222,41 @@ describe('metricsText', () => {
     expect(lines).toContain('market_maker_eth_usd 2000');
     expect(lines).toContain('market_maker_realized_pnl_usd{collection="pudgypenguins"} 2900');
     expect(lines).toContain('market_maker_unrealized_pnl_usd{collection="pudgypenguins"} -3100');
+  });
+
+  test('tells new counterparties from returning ones across collections and sides', async () => {
+    const market = new FakeMarket();
+    const alice = '0x00000000000000000000000000000000000000Aa';
+    const bob = '0x00000000000000000000000000000000000000bB';
+    const fillAt = (minute: number, slug: string, side: 'buy' | 'sell', counterparty: string) => ({
+      slug,
+      tokenId: BigInt(minute),
+      side,
+      price: eth('1'),
+      timestamp: new Date(NOW.getTime() - 60_000 * (60 - minute)),
+      counterparty: counterparty as `0x${string}`,
+      marketplace: 'gondi',
+    });
+    market.tradeHistory = [
+      fillAt(3, 'milady', 'buy', alice),
+      fillAt(1, 'pudgypenguins', 'buy', alice),
+      fillAt(2, 'pudgypenguins', 'sell', bob),
+      { slug: 'pudgypenguins', tokenId: 9n, side: 'buy', price: eth('1'), timestamp: NOW },
+    ];
+    const runner = new Runner(market, tasksFileOf([bidTask], LOSS_LIMITS), NOW, () => NOW);
+    const reports: RoundReport[] = [];
+    runner.on('round', (report) => reports.push(report));
+    await runner.round();
+    const lines = linesOf(metricsText(reports[0]));
+
+    const counted = (collection: string, side: string, kind: string) =>
+      `market_maker_counterparty_fills{collection="${collection}",side="${side}",marketplace="gondi",counterparty="${kind}"} 1`;
+    expect(lines).toContain(counted('pudgypenguins', 'buy', 'new'));
+    expect(lines).toContain(counted('pudgypenguins', 'sell', 'new'));
+    expect(lines).toContain(counted('milady', 'buy', 'returning'));
+    expect(lines).toContain(
+      `market_maker_fill_price_eth{collection="milady",side="buy",token_id="3",filled_at="2029-12-31T23:03:00.000Z",marketplace="gondi",wallet="${alice.toLowerCase()}",counterparty="returning"} 1`,
+    );
   });
 
   test('leaves the loss out without lossLimits', async () => {

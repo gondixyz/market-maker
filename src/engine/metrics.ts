@@ -1,5 +1,6 @@
 import { formatEther } from 'viem';
 
+import type { Fill } from './market';
 import type { CollectionLoss } from './pnl';
 import type { RoundReport, TaskReport } from './runner';
 
@@ -185,8 +186,63 @@ const orderMetrics = (report: RoundReport): Metric[] => {
   ];
 };
 
+type CounterpartyKind = 'new' | 'returning';
+
+/**
+ * Each fill's counterparty as `new`, the first fill with that wallet since `lossLimits.since` on
+ * any collection or side, or `returning`, keyed by the fill; fills with no counterparty are absent.
+ */
+const counterpartyKinds = (fills: Fill[]): Map<Fill, CounterpartyKind> => {
+  const seen = new Set<string>();
+  const kinds = new Map<Fill, CounterpartyKind>();
+  const ordered = [...fills].sort(
+    (first, second) => first.timestamp.getTime() - second.timestamp.getTime(),
+  );
+  for (const fill of ordered) {
+    if (fill.counterparty === undefined) continue;
+    const wallet = fill.counterparty.toLowerCase();
+    kinds.set(fill, seen.has(wallet) ? 'returning' : 'new');
+    seen.add(wallet);
+  }
+  return kinds;
+};
+
+/** How many fills each group of `labels` holds. */
+const countsBy = (labelled: Labels[]): Metric['samples'] => {
+  const counts = new Map<string, { labels: Labels; value: number }>();
+  for (const labels of labelled) {
+    const key = JSON.stringify(labels);
+    const count = counts.get(key) ?? { labels, value: 0 };
+    count.value += 1;
+    counts.set(key, count);
+  }
+  return [...counts.values()];
+};
+
+/** The fills by whether the other wallet was new or returning, per collection, side and marketplace. */
+const counterpartyMetric = (fills: Fill[], kinds: Map<Fill, CounterpartyKind>): Metric => ({
+  name: 'market_maker_counterparty_fills',
+  help: 'Fills since lossLimits.since by whether the other wallet was new (its first fill with the bot) or returning.',
+  samples: countsBy(
+    fills.flatMap((fill) => {
+      const kind = kinds.get(fill);
+      return kind === undefined
+        ? []
+        : [
+            {
+              collection: fill.slug,
+              side: fill.side,
+              marketplace: fill.marketplace ?? '',
+              counterparty: kind,
+            },
+          ];
+    }),
+  ),
+});
+
 const fillMetrics = (report: RoundReport): Metric[] => {
   if (!report.lossLimits) return [];
+  const kinds = counterpartyKinds(report.fills);
   const totals = new Map<string, { labels: Labels; count: number; volume: bigint }>();
   for (const fill of report.fills) {
     const key = `${fill.slug}#${fill.side}`;
@@ -212,17 +268,21 @@ const fillMetrics = (report: RoundReport): Metric[] => {
     },
     {
       name: 'market_maker_fill_price_eth',
-      help: 'What each of those fills paid, in ETH, before royalties and fees, labelled with when it filled.',
+      help: 'What each of those fills paid, in ETH, before royalties and fees, labelled with when, where and with which wallet it filled.',
       samples: report.fills.map((fill) => ({
         labels: {
           collection: fill.slug,
           side: fill.side,
           token_id: fill.tokenId.toString(),
           filled_at: fill.timestamp.toISOString(),
+          marketplace: fill.marketplace ?? '',
+          wallet: fill.counterparty?.toLowerCase() ?? '',
+          counterparty: kinds.get(fill) ?? '',
         },
         value: toEth(fill.price),
       })),
     },
+    counterpartyMetric(report.fills, kinds),
   ];
 };
 
