@@ -189,6 +189,8 @@ const bidFields = {
    * either on the next multiples of `spacing` ETH below it or, with `gapLevels`, on consecutive
    * levels of the price grid from at least `gapLevels` levels below it; none under `minPrice`.
    * They share the top offer's WETH, so `exposureLimit` counts the task as its top offer alone.
+   * With `wallItems`, the lower offers stay up once the wallet holds `maxItems`, the top one
+   * withdrawn, until it holds `wallItems` more.
    */
   ladder: z
     .union([
@@ -196,11 +198,13 @@ const bidFields = {
         offers: z.number().int().positive().max(MAX_LADDER_OFFERS),
         spacing: ether.refine((spacing) => spacing > 0n, 'spacing must be above zero'),
         gapLevels: z.never().optional(),
+        wallItems: z.number().int().positive().optional(),
       }),
       z.object({
         offers: z.number().int().positive().max(MAX_LADDER_OFFERS),
         gapLevels: z.number().int().positive().max(100),
         spacing: z.never().optional(),
+        wallItems: z.number().int().positive().optional(),
       }),
     ])
     .optional(),

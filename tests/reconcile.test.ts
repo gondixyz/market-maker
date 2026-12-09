@@ -482,6 +482,83 @@ describe('reconcile a ladder of offers', () => {
   });
 });
 
+describe('reconcile a ladder wall at maxItems', () => {
+  const task = taskOf({ maxItems: 2, ladder: { offers: 3, spacing: '0.5', wallItems: 1 } });
+  const top = bidOf({ id: 'top', price: eth('8.01') });
+  const middle = bidOf({ id: 'middle', price: eth('7.5') });
+  const bottom = bidOf({ id: 'bottom', price: eth('7') });
+
+  test('keeps the lower offers up and withdraws the top one', () => {
+    const snapshot = snapshotOf({ held: 2, ownBids: [top, middle, bottom] });
+    expect(decide({ task, snapshot })).toEqual({
+      type: 'bid',
+      keep: [middle, bottom],
+      place: [],
+      cancel: [top],
+    });
+  });
+
+  test('withdraws every offer once the wallet holds wallItems past maxItems', () => {
+    const snapshot = snapshotOf({ held: 3, ownBids: [middle, bottom] });
+    expect(decide({ task, snapshot })).toEqual({
+      type: 'wait',
+      reason: 'maxItemsHeld',
+      cancel: [middle, bottom],
+    });
+  });
+
+  test('buys only what is left of wallItems', () => {
+    const wide = taskOf({
+      quantity: 3,
+      maxItems: 2,
+      ladder: { offers: 3, spacing: '0.5', wallItems: 2 },
+    });
+    expect(decide({ task: wide, snapshot: snapshotOf({ held: 3 }) })).toMatchObject({
+      type: 'bid',
+      place: [
+        { price: eth('7.5'), quantity: 1 },
+        { price: eth('7'), quantity: 1 },
+      ],
+    });
+  });
+
+  test('waits on maxItems when the balance cannot pay its highest offer', () => {
+    const snapshot = snapshotOf({ held: 2, balance: eth('7') });
+    expect(decide({ task, snapshot })).toMatchObject({
+      type: 'wait',
+      reason: 'maxItemsHeld',
+    });
+    expect(decide({ task, snapshot: snapshotOf({ held: 2, balance: eth('7.5') }) }).type).toBe(
+      'bid',
+    );
+  });
+
+  test('falls back to the resale offer when the wall cannot be paid for', () => {
+    const snapshot = snapshotOf({ held: 2, balance: eth('7.2') });
+    expect(decide({ task, snapshot, resalePrice: eth('7.1') })).toMatchObject({
+      type: 'resale',
+      reason: 'maxItemsHeld',
+      place: [{ price: eth('7.1'), quantity: 1 }],
+    });
+  });
+
+  test('still stops at a loss cap', () => {
+    const snapshot = snapshotOf({ held: 2 });
+    expect(decide({ task, snapshot, lossLimitReached: true })).toMatchObject({
+      type: 'wait',
+      reason: 'lossLimit',
+    });
+  });
+
+  test('waits on maxItems as before without a wall', () => {
+    const plain = taskOf({ maxItems: 2, ladder: { offers: 3, spacing: '0.5' } });
+    expect(decide({ task: plain, snapshot: snapshotOf({ held: 2 }) })).toMatchObject({
+      type: 'wait',
+      reason: 'maxItemsHeld',
+    });
+  });
+});
+
 describe('reconcile with a resale price', () => {
   const task = taskOf({ maxItems: 2 });
   const full = snapshotOf({ held: 2 });
