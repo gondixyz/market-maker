@@ -40,7 +40,7 @@ import {
   valuedCollections,
   weekStart,
 } from './pnl';
-import { ladderPrices } from './pricing';
+import { offerPrices } from './pricing';
 import {
   type Decision,
   type HaltReason,
@@ -772,7 +772,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     run.bestCompetingBid = snapshot.bestCompetingBid;
     const crossed = isCrossed(snapshot.floorPrice, snapshot.bestCompetingBid);
     const referencePrice = await this.referenceOf(run.task, crossed ? null : snapshot.floorPrice);
-    run.targetPrice = ladderPrices(run.task, snapshot, referencePrice).at(0) ?? null;
+    run.targetPrice = offerPrices(run.task, snapshot, referencePrice).at(0) ?? null;
     const input = {
       referencePrice,
       task: run.task,

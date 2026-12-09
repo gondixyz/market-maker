@@ -1,7 +1,7 @@
 import { basisPoints, BPS } from './basisPoints';
 import { isCrossed, refreshMarginMs } from './listing';
 import type { BidSnapshot, OwnBid } from './market';
-import { ladderPrices } from './pricing';
+import { ladderPrices, offerPrices } from './pricing';
 import type { BidTask } from './task';
 
 export type HaltReason = 'filled' | 'floorMoved';
@@ -214,7 +214,8 @@ const wallDecision = (
  * task places nothing beside it, and a wait cancels only the bids it can, so a later round
  * withdraws the rest.
  * A halt still names every active bid, since a halted task gets no later round to withdraw them.
- * At `maxItems`, a ladder's `wallItems` keeps its lower offers up instead (`wallDecision`).
+ * At `maxItems`, a ladder's `wallItems` keeps its lower offers up instead (`wallDecision`); a
+ * `wallOnly` ladder keeps only those lower offers below `maxItems` too (`offerPrices`).
  * With a `resalePrice`, a wait on what the wallet holds, commits or has lost (`RESALE_WAITS`) keeps one offer
  * for one item at that price instead (`resale`), when the wallet's WETH and allowance cover it.
  */
@@ -272,7 +273,7 @@ const reconcileBids = ({
       }
     );
   }
-  const prices = ladderPrices(task, snapshot, referencePrice);
+  const prices = offerPrices(task, snapshot, referencePrice);
   const price = prices.at(0) ?? null;
   const quantity =
     price === null || task.maxHeldValue === undefined

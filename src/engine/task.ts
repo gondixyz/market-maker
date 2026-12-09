@@ -190,7 +190,8 @@ const bidFields = {
    * levels of the price grid from at least `gapLevels` levels below it; none under `minPrice`.
    * They share the top offer's WETH, so `exposureLimit` counts the task as its top offer alone.
    * With `wallItems`, the lower offers stay up once the wallet holds `maxItems`, the top one
-   * withdrawn, until it holds `wallItems` more.
+   * withdrawn, until it holds `wallItems` more. With `wallOnly`, the top one is never placed, so
+   * the lower offers are all the task bids, below `maxItems` as at it.
    */
   ladder: z
     .union([
@@ -199,12 +200,14 @@ const bidFields = {
         spacing: ether.refine((spacing) => spacing > 0n, 'spacing must be above zero'),
         gapLevels: z.never().optional(),
         wallItems: z.number().int().positive().optional(),
+        wallOnly: z.boolean().optional(),
       }),
       z.object({
         offers: z.number().int().positive().max(MAX_LADDER_OFFERS),
         gapLevels: z.number().int().positive().max(100),
         spacing: z.never().optional(),
         wallItems: z.number().int().positive().optional(),
+        wallOnly: z.boolean().optional(),
       }),
     ])
     .optional(),

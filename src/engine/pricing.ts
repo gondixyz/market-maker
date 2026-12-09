@@ -155,3 +155,16 @@ export const ladderPrices = (
     .filter((price) => price > 0n && price >= lowest && price < top);
   return [top, ...new Set(lower)];
 };
+
+/**
+ * The prices the task's offers sit at below `maxItems`: `ladderPrices`, without the top one for a
+ * `wallOnly` ladder, which leaves the best bid to another venue and keeps only the lower offers.
+ */
+export const offerPrices = (
+  task: BidTask,
+  snapshot: BidSnapshot,
+  referencePrice: bigint | null = null,
+): bigint[] => {
+  const prices = ladderPrices(task, snapshot, referencePrice);
+  return task.ladder?.wallOnly ? prices.slice(1) : prices;
+};
