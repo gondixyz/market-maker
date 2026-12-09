@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 
-import { decideExit, resalePrice } from './exit';
+import { decideExit, type ExitSale, rebuyCeiling, resalePrice } from './exit';
 import {
   decideInventoryItem,
   decideListing,
@@ -45,6 +45,7 @@ import {
   type Decision,
   type HaltReason,
   isResaleWait,
+  rebuyCapped,
   reconcile,
   remaining,
   type ResaleWaitReason,
@@ -420,6 +421,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
    */
   private readonly exited = new Set<string>();
   /**
+   * The `bidExit` sales this run made, by collection slug, while their `rebuyCooldownMinutes` last:
+   * the collection's bids stay under what each brought in (`rebuyCeiling`). In memory only, so a
+   * restart lifts the cooldown.
+   */
+  private readonly exitSales = new Map<string, ExitSale[]>();
+  /**
    * The `openSeaListing` tasks whose latest read found OpenSea listings, or that placed one since: a
    * task that holds nothing
    * reads OpenSea again only while one may be left to cancel, which spares OpenSea's rate limit.
@@ -772,8 +779,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
     run.bestCompetingBid = snapshot.bestCompetingBid;
     const crossed = isCrossed(snapshot.floorPrice, snapshot.bestCompetingBid);
     const referencePrice = await this.referenceOf(run.task, crossed ? null : snapshot.floorPrice);
-    run.targetPrice = offerPrices(run.task, snapshot, referencePrice).at(0) ?? null;
+    const ceiling = this.rebuyCeilingOf(run.task.collection);
+    run.targetPrice =
+      offerPrices(rebuyCapped(run.task, ceiling), snapshot, referencePrice).at(0) ?? null;
     const input = {
+      rebuyCeiling: ceiling,
       referencePrice,
       task: run.task,
       snapshot,
@@ -790,7 +800,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
       (decision.reason !== 'lossLimit' || freshlyMeasured(loss)) &&
       run.task.resaleBid
     ) {
-      decision = reconcile({ ...input, resalePrice: await this.resalePriceOf(run, snapshot) });
+      decision = reconcile({
+        ...input,
+        resalePrice: await this.resalePriceOf(run, snapshot, ceiling),
+      });
     }
     const resaleAt = decision.type === 'resale' ? decision.price : null;
     const slug = run.task.collection;
@@ -854,8 +867,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * keeps the collection's resale offer), or when the price does not fit in what `resaleLimit` has
    * left.
    */
-  private async resalePriceOf(run: TaskRun<BidTask>, snapshot: BidSnapshot) {
-    const { task } = run;
+  private async resalePriceOf(
+    run: TaskRun<BidTask>,
+    snapshot: BidSnapshot,
+    ceiling: bigint | null,
+  ) {
+    const task = rebuyCapped(run.task, ceiling);
     const exitTask = resaleExitOf(this.file, task.collection);
     const exit = exitTask?.bidExit;
     if (!task.resaleBid || this.file.resaleLimit === undefined || !exitTask || !exit) return null;
@@ -889,6 +906,18 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const room =
       this.file.resaleLimit - others.reduce((total, other) => total + other.resaleCommitment, 0n);
     return price !== null && price <= room ? price : null;
+  }
+
+  /**
+   * The most the collection's bids may pay now (`rebuyCeiling`), dropping the sales whose cooldown
+   * has run out; `null` when none is left.
+   */
+  private rebuyCeilingOf(slug: string) {
+    const now = this.now();
+    const sales = (this.exitSales.get(slug) ?? []).filter((sale) => sale.until > now);
+    if (sales.length === 0) this.exitSales.delete(slug);
+    else this.exitSales.set(slug, sales);
+    return rebuyCeiling(sales, now);
   }
 
   /**
@@ -1379,6 +1408,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
       return { status: 'failed' as const };
     }
     this.exited.add(`${scope.slug}#${scope.tokenId}`);
+    if (exit.rebuyCooldownMinutes > 0) {
+      const until = new Date(now.getTime() + exit.rebuyCooldownMinutes * 60_000);
+      const sales = this.exitSales.get(scope.slug) ?? [];
+      this.exitSales.set(scope.slug, [...sales, { proceeds: decision.proceeds, until }]);
+    }
     this.emit('exit', {
       status: 'sold',
       taskId: task.id,

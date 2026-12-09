@@ -460,7 +460,13 @@ inventory listing (no `tokenId`) sell into the best collection bid of another wa
 GONDI or on OpenSea, which takes one transaction per item:
 
 ```json
-"bidExit": { "afterHours": 6, "maxLossPercent": 1, "maxPerDay": 2, "maxGasGwei": 30 }
+"bidExit": {
+  "afterHours": 6,
+  "maxLossPercent": 1,
+  "maxPerDay": 2,
+  "maxGasGwei": 30,
+  "rebuyCooldownMinutes": 60
+}
 ```
 
 Each round, before listing, the task reads the best collection bid anyone else makes on GONDI's own
@@ -494,6 +500,14 @@ OpenSea builds is also checked to be the one asked for (one item of the collecti
 to the wallet, asking nothing more than WETH fees). The daily count is kept in memory, so a restart
 starts it again. Each sale, and each one that fails, is logged; an item whose sale fails is listed
 as usual. The desktop app ignores `bidExit`.
+
+A sale into a collection bid usually leaves that bid up for its other items, and the bot's bids
+would otherwise top it the next round, so whoever bought the item could sell it straight back to
+the bot for more than the bot got. For `rebuyCooldownMinutes` (default 60) after a sale, every bid
+task on the collection, on either venue, its resale offer included, bids under
+what the sale brought in once its gas was paid; a task whose `minPrice` leaves no price under that
+waits on `rebuyCooldown`. `0` turns this off. The cooldown is kept in memory, so a restart lifts
+it.
 
 A sale into a GONDI bid moves the item through the operator listings use, so the `approve-nft` of
 "Listings" covers it. A sale into an OpenSea offer moves it through OpenSea's conduit, which the

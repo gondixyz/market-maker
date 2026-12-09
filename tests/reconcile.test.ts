@@ -29,6 +29,22 @@ describe('reconcile', () => {
     });
   });
 
+  test.each([
+    ['holds the bid under a recent exit sale', eth('7.555'), eth('7.55')],
+    ['bids as usual under a ceiling above its target', eth('8.5'), eth('8.01')],
+  ])('%s', (_name, rebuyCeiling, price) => {
+    expect(decide({ rebuyCeiling })).toMatchObject({ type: 'bid', place: [{ price }] });
+  });
+
+  test('waits on rebuyCooldown when the exit ceiling is under minPrice', () => {
+    const bid = bidOf();
+    expect(decide({ rebuyCeiling: eth('4'), snapshot: snapshotOf({ ownBids: [bid] }) })).toEqual({
+      type: 'wait',
+      reason: 'rebuyCooldown',
+      cancel: [bid],
+    });
+  });
+
   test('keeps a bid already at the target and far from expiry', () => {
     const bid = bidOf();
     expect(decide({ snapshot: snapshotOf({ ownBids: [bid] }) })).toEqual({

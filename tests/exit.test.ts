@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 
-import { decideExit, EXIT_GAS_UNITS, type ExitHoldReason, resalePrice } from '../src/engine/exit';
+import {
+  decideExit,
+  EXIT_GAS_UNITS,
+  type ExitHoldReason,
+  rebuyCeiling,
+  resalePrice,
+} from '../src/engine/exit';
 import { flatPriceStep } from '../src/engine/priceStep';
 import { eth, listingTaskJson, tasksFileOf } from './fakeMarket';
 
@@ -56,8 +62,22 @@ describe('bidExit', () => {
 });
 
 describe('decideExit', () => {
-  test('defaults to a 1% stop loss after 6 hours, 2 sales a day, under 30 gwei', () => {
-    expect(exit).toEqual({ afterHours: 6, maxLossPercent: 1, maxPerDay: 2, maxGasGwei: 30 });
+  test('defaults to a 1% stop loss after 6 hours, 2 sales a day, under 30 gwei, an hour’s rebuy cooldown', () => {
+    expect(exit).toEqual({
+      afterHours: 6,
+      maxLossPercent: 1,
+      maxPerDay: 2,
+      maxGasGwei: 30,
+      rebuyCooldownMinutes: 60,
+    });
+  });
+
+  test('reports what the sale brings in once its gas is paid', () => {
+    const gasPrice = 10n * GWEI;
+    expect(decide({ gasPrice })).toMatchObject({
+      type: 'sell',
+      proceeds: eth('2.35') - gasPrice * EXIT_GAS_UNITS,
+    });
   });
 
   test.each([
@@ -170,5 +190,25 @@ describe('resalePrice', () => {
     const paid = price({ gasPrice: 20n * GWEI })!;
     const proceeds = eth('2.4') - 20n * GWEI * EXIT_GAS_UNITS;
     expect(proceeds * 100n >= paid * 102n).toBe(true);
+  });
+});
+
+describe('rebuyCeiling', () => {
+  const saleOf = (proceeds: bigint, minutesLeft: number) => ({
+    proceeds,
+    until: new Date(NOW.getTime() + minutesLeft * 60_000),
+  });
+
+  test.each([
+    ['no sale', [], null],
+    ['a sale whose cooldown ran out', [saleOf(eth('0.69'), 0)], null],
+    ['a sale in its cooldown', [saleOf(eth('0.69'), 30)], eth('0.69') - 1n],
+    [
+      'the cheapest of the sales in their cooldown',
+      [saleOf(eth('0.7'), 30), saleOf(eth('0.68'), 10), saleOf(eth('0.6'), -1)],
+      eth('0.68') - 1n,
+    ],
+  ])('after %s', (_name, sales, ceiling) => {
+    expect(rebuyCeiling(sales, NOW)).toBe(ceiling);
   });
 });

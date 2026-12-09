@@ -27,7 +27,14 @@ export type ExitHoldReason =
   | 'lossTooLarge';
 
 export type ExitDecision =
-  | { type: 'sell'; offer: ExitOffer; minProceeds: bigint; reason: 'profit' | 'stopLoss' }
+  | {
+      type: 'sell';
+      offer: ExitOffer;
+      /** What the sale brings in once its gas is paid, at this round's gas price. */
+      proceeds: bigint;
+      minProceeds: bigint;
+      reason: 'profit' | 'stopLoss';
+    }
   | { type: 'hold'; reason: ExitHoldReason };
 
 /** The least `cost` may come back as and still lose at most `maxLossPercent` of it. */
@@ -87,7 +94,7 @@ export const decideExit = ({
   if (ownTopBid !== null && ownTopBid >= proceeds) return { type: 'hold', reason: 'ownBidHigher' };
   const atLeast = (floor: bigint) => (floor > minPrice ? floor : minPrice);
   if (proceeds >= position.cost) {
-    return { type: 'sell', offer, minProceeds: atLeast(position.cost), reason: 'profit' };
+    return { type: 'sell', offer, proceeds, minProceeds: atLeast(position.cost), reason: 'profit' };
   }
   if (!bidsFull) return { type: 'hold', reason: 'stillBidding' };
   if (now.getTime() - position.boughtAt.getTime() < exit.afterHours * HOUR_MS) {
@@ -95,8 +102,25 @@ export const decideExit = ({
   }
   const floor = stopLossFloor(position.cost, exit.maxLossPercent);
   if (proceeds < floor) return { type: 'hold', reason: 'lossTooLarge' };
-  return { type: 'sell', offer, minProceeds: atLeast(floor), reason: 'stopLoss' };
+  return { type: 'sell', offer, proceeds, minProceeds: atLeast(floor), reason: 'stopLoss' };
 };
+
+/** A `bidExit` sale: what it brought in once its gas was paid, and until when bids stay under it. */
+export type ExitSale = { proceeds: bigint; until: Date };
+
+/**
+ * The most a bid on the collection may pay at `now` after its `bidExit` sales: one wei under the
+ * least `proceeds` of the sales whose `rebuyCooldownMinutes` have not run out, so the wallet that
+ * bought an item cannot sell it straight back to the bot for more than the bot got for it. A sale
+ * into a collection bid leaves the bid's other executions up, and the bot's outbid rule would
+ * otherwise top that same bid the next round. `null` once every cooldown has run out.
+ */
+export const rebuyCeiling = (sales: ExitSale[], now: Date): bigint | null =>
+  sales
+    .filter((sale) => sale.until > now)
+    .reduce<
+      bigint | null
+    >((lowest, sale) => (lowest === null || sale.proceeds - 1n < lowest ? sale.proceeds - 1n : lowest), null);
 
 /**
  * The price of a `resaleBid` offer: the most it may pay for an item and still make `marginPercent`

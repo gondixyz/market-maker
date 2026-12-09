@@ -1400,6 +1400,56 @@ describe('Runner with a bid exit', () => {
     expect(market.exitSales).toEqual([]);
   });
 
+  describe('after a sale into a bid', () => {
+    const roundTrip = (bidExit: object = {}) => {
+      let now = NOW;
+      const market = marketHolding([1n]);
+      market.exitBid = { id: '0xoffer', venue: 'gondi', netPrice: eth('9.6') };
+      market.market = { ...market.market, held: 1, bestCompetingBid: eth('8.5') };
+      const bid = task('pudgy-buy', { maxPrice: '10', maxItems: 1 });
+      const runner = new Runner(
+        market,
+        tasksFileOf([bid, exitTask(bidExit)], LOSS_LIMITS),
+        NOW,
+        () => now,
+      );
+      const sellThenRebid = async () => {
+        await runner.round();
+        market.market = { ...market.market, held: 0, bestCompetingBid: eth('9.65') };
+        await runner.round();
+      };
+      const later = (minutes: number) => (now = new Date(NOW.getTime() + minutes * 60_000));
+      return { market, runner, sellThenRebid, later };
+    };
+
+    test('bids under what the sale brought in, not over the buyer’s bid', async () => {
+      const { market, sellThenRebid } = roundTrip();
+
+      await sellThenRebid();
+
+      expect(market.exitSales).toHaveLength(1);
+      expect(market.placed.map((placed) => placed.price)).toEqual([eth('9.59')]);
+    });
+
+    test('outbids again once rebuyCooldownMinutes have passed', async () => {
+      const { market, runner, sellThenRebid, later } = roundTrip({ rebuyCooldownMinutes: 30 });
+      await sellThenRebid();
+
+      later(31);
+      await runner.round();
+
+      expect(market.placed.map((placed) => placed.price)).toEqual([eth('9.59'), eth('9.66')]);
+    });
+
+    test('outbids at once with rebuyCooldownMinutes 0', async () => {
+      const { market, sellThenRebid } = roundTrip({ rebuyCooldownMinutes: 0 });
+
+      await sellThenRebid();
+
+      expect(market.placed.map((placed) => placed.price)).toEqual([eth('9.66')]);
+    });
+  });
+
   test.each([
     ['holds while the collection’s bids can still buy', [1n], 0],
     ['sells once the collection’s bids hold their maxItems', [1n, 2n], 1],
