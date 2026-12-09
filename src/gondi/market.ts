@@ -140,7 +140,10 @@ const toOwnListing = (order: ApiOrder): OwnListing => ({
   active: order.status === ACTIVE_STATUS,
 });
 
-/** The royalties a listing must pay, as the order's fees: each a share of the price. */
+/**
+ * The royalties an order must pay, as the order's fees: each a share of the price. GONDI refuses an
+ * order on a collection with a required royalty, listing or bid, unless its fees pay each one.
+ */
 const requiredRoyaltyFees = (royalties: Royalty[], price: bigint) =>
   royalties
     .filter((royalty) => royalty.required)
@@ -278,6 +281,8 @@ const closedReadStart = (read: ClosedBidsRead) =>
  */
 export class GondiMarket implements Market, LoanVenue {
   private readonly collectionIds = new Map<string, number>();
+  /** Each bid collection's royalties, by slug, as its latest snapshot read them. */
+  private readonly bidRoyalties = new Map<string, Royalty[]>();
   private readonly listingCollections = new Map<string, ListingCollection>();
   private readonly nftIds = new Map<string, number>();
   private readonly traitIds = new Map<string, number>();
@@ -388,6 +393,7 @@ export class GondiMarket implements Market, LoanVenue {
       currencies: [zeroAddress, WETH],
     });
     this.collectionIds.set(scope.slug, market.collectionId);
+    this.bidRoyalties.set(scope.slug, market.royalties);
     const prices = await this.priceMarket(scope.slug, market);
     const priceBook = await this.scopeBook(this.priceApi, scope, prices);
     const ownBook =
@@ -415,6 +421,7 @@ export class GondiMarket implements Market, LoanVenue {
     };
   }
 
+  /** Signs and publishes a WETH bid on `scope`, paying each royalty its collection requires. */
   async placeBid({ scope, price, quantity, expiration }: Parameters<Market['placeBid']>[0]) {
     const placedAt = new Date(Math.floor(Date.now() / 1_000) * 1_000);
     const now = BigInt(placedAt.getTime() / 1_000);
@@ -427,7 +434,7 @@ export class GondiMarket implements Market, LoanVenue {
       maxExecutions: BigInt(quantity),
       startTime: now,
       expirationTime: BigInt(Math.floor(expiration.getTime() / 1_000)),
-      fees: [],
+      fees: requiredRoyaltyFees(this.bidRoyalties.get(scope.slug) ?? [], price),
     });
     return {
       id: String(order.id),

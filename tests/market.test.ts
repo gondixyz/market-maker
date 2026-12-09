@@ -49,6 +49,7 @@ class StubApi {
   traitReads: unknown[][] = [];
   heldItems: HeldNft[] = [];
   heldReads: unknown[] = [];
+  royalties: { beneficiary: string; percentage: number; required: boolean }[] = [];
 
   constructor(
     private readonly collectionId = 7,
@@ -61,7 +62,7 @@ class StubApi {
       contractAddress: '0x0000000000000000000000000000000000000002',
       seaportConduitKey: `0x${'0'.repeat(64)}`,
       floorPrice: this.floorPrice,
-      royalties: [],
+      royalties: this.royalties,
     };
   }
 
@@ -441,6 +442,51 @@ describe('GondiMarket bids', () => {
     expect(placed.id).toBe('42');
     expect(placed.placedAt.getTime() / 1_000).toBe(Number(madeOrders[0]?.startTime));
     expect(cancelledOrderIds).toEqual([[42]]);
+  });
+});
+
+describe('GondiMarket bid royalties', () => {
+  const placeOn = async (royalties: StubApi['royalties']) => {
+    const madeOrders: { fees: unknown }[] = [];
+    const api = new StubApi();
+    api.royalties = royalties;
+    const market = new GondiMarket(
+      {
+        ...gondi,
+        makeOrder: async (order: { fees: unknown }) => {
+          madeOrders.push(order);
+          return { id: 44n };
+        },
+      } as unknown as Gondi,
+      api as unknown as GondiApi,
+    );
+    await market.snapshot(scope, new Date());
+    await market.placeBid({
+      scope,
+      price: 400_000_000_000_000_000n,
+      quantity: 2,
+      expiration: new Date(Date.now() + 60 * MINUTE),
+    });
+    return madeOrders[0]?.fees;
+  };
+
+  test('pays the required royalty of the collection, per item, out of the bid', async () => {
+    const fees = await placeOn([
+      { beneficiary: '0xa858ddc0445d8131dac4d1de01f834ffcba52ef1', percentage: 5, required: true },
+      { beneficiary: '0x0000000000000000000000000000000000000003', percentage: 1, required: false },
+    ]);
+
+    expect(fees).toEqual([
+      { taker: '0xA858DDc0445d8131daC4d1DE01f834ffcbA52Ef1', amount: 20_000_000_000_000_000n },
+    ]);
+  });
+
+  test('pays no fee where no royalty is required', async () => {
+    const fees = await placeOn([
+      { beneficiary: '0x0000000000000000000000000000000000000003', percentage: 5, required: false },
+    ]);
+
+    expect(fees).toEqual([]);
   });
 });
 
