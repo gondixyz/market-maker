@@ -27,6 +27,7 @@ import type {
   OwnLoanOffer,
   SaleTerms,
   Trait,
+  TraitListing,
 } from '../engine/market';
 import { wethBidStep } from '../engine/priceStep';
 import {
@@ -528,6 +529,24 @@ export class GondiMarket implements Market, LoanVenue {
       lowestCompetingAskOnGondi: lowestAsk?.marketPlace === NATIVE_MARKETPLACE,
       bestCompetingBid,
       approved,
+    };
+  }
+
+  async traitListing(slug: string, trait: Trait): Promise<TraitListing> {
+    const [items, lowestAsk] = await Promise.all([
+      this.api.heldNfts({ slug, owner: this.account }),
+      this.api.traitAsk({
+        slug,
+        trait,
+        excludeOwner: this.account,
+        currencies: [zeroAddress, WETH],
+      }),
+    ]);
+    return {
+      trait,
+      held: items.filter((item) => hasTrait(item, trait)).map((item) => item.tokenId),
+      lowestCompetingAsk: lowestAsk?.price ?? null,
+      lowestCompetingAskOnGondi: lowestAsk?.marketPlace === NATIVE_MARKETPLACE,
     };
   }
 

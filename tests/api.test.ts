@@ -310,6 +310,57 @@ describe('GondiApi', () => {
     });
   });
 
+  describe('traitAsk', () => {
+    const WALLET: Address = '0xf29b962ba52321f0965fda8aa7c47eca267d8971';
+    const ZOMBIE = { type: 'Eyes', value: 'Zombie' };
+    const CURRENCIES: Address[] = ['0x0000000000000000000000000000000000000000'];
+    const askOf = (edges: object[]) => {
+      const post = respond({ data: { nfts: { edges } } });
+      const api = new GondiApi('https://api.test', post);
+      return {
+        post,
+        ask: api.traitAsk({
+          slug: 'boredapeyachtclub',
+          trait: ZOMBIE,
+          excludeOwner: WALLET,
+          currencies: CURRENCIES,
+        }),
+      };
+    };
+
+    test("reads the cheapest other wallet's listing with the trait, and asks for it by name", async () => {
+      const { post, ask } = askOf([
+        {
+          node: {
+            nftPriceSample: {
+              value: '9660000000000000000',
+              order: { marketPlace: 'MarketPlace.OpenSea' },
+            },
+          },
+        },
+      ]);
+
+      expect(await ask).toEqual({
+        price: 9_660_000_000_000_000_000n,
+        marketPlace: 'MarketPlace.OpenSea',
+      });
+      const [, init] = (post as unknown as ReturnType<typeof mock>).mock.calls[0] as [
+        string,
+        RequestInit,
+      ];
+      expect(JSON.parse(init.body as string).variables).toEqual({
+        slug: 'boredapeyachtclub',
+        traits: [{ key: 'Eyes', values: ['Zombie'] }],
+        excludeOwners: [WALLET],
+        currencyAddresses: CURRENCIES,
+      });
+    });
+
+    test('reads no listing when no item with the trait is listed', async () => {
+      expect(await askOf([]).ask).toBeNull();
+    });
+  });
+
   test("reads a collection's traits as type and value", async () => {
     const api = new GondiApi(
       'https://api.test',

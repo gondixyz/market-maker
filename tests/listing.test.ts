@@ -4,6 +4,7 @@ import {
   decideInventoryItem,
   decideListing,
   type DecideListingInput,
+  itemListingMarket,
   targetListingPrice,
 } from '../src/engine/listing';
 import type { ListingTask } from '../src/engine/task';
@@ -297,5 +298,52 @@ describe('a crossed book', () => {
       listedSince: NOW,
     });
     expect(decision).toEqual({ type: 'wait', reason: 'crossedBook' });
+  });
+});
+
+describe('itemListingMarket', () => {
+  const collection = { lowestCompetingAsk: eth('10'), bestCompetingBid: eth('9'), approved: true };
+  const zombie = { type: 'Eyes', value: 'Zombie' };
+  const brim = { type: 'Hat', value: 'Bayc Flipped Brim' };
+  const traitListing = (trait: typeof zombie, ask: string | null, onGondi = false) => ({
+    trait,
+    held: [1n],
+    lowestCompetingAsk: ask === null ? null : eth(ask),
+    lowestCompetingAskOnGondi: onGondi,
+  });
+
+  test.each([
+    ['an item without a listed trait', 2n, [traitListing(zombie, '12')], eth('10')],
+    ['an item with a trait listed higher', 1n, [traitListing(zombie, '12')], eth('12')],
+    ['an item with a trait listed lower', 1n, [traitListing(zombie, '8')], eth('10')],
+    [
+      'an item with a trait nobody else lists, whose price is unknown',
+      1n,
+      [traitListing(zombie, null)],
+      null,
+    ],
+    [
+      'an item with a trait nobody else lists and one listed',
+      1n,
+      [traitListing(zombie, null), traitListing(brim, '12')],
+      eth('12'),
+    ],
+    [
+      'an item with two traits, the higher one',
+      1n,
+      [traitListing(zombie, '12'), traitListing(brim, '14')],
+      eth('14'),
+    ],
+  ])('%s', (_name, tokenId, traitListings, ask) => {
+    expect(itemListingMarket(collection, tokenId, traitListings).lowestCompetingAsk).toBe(ask);
+  });
+
+  test("takes the trait listing's venue and keeps the collection's bid", () => {
+    expect(itemListingMarket(collection, 1n, [traitListing(zombie, '12', true)])).toEqual({
+      lowestCompetingAsk: eth('12'),
+      lowestCompetingAskOnGondi: true,
+      bestCompetingBid: eth('9'),
+      approved: true,
+    });
   });
 });

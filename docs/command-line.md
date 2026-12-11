@@ -79,7 +79,7 @@ MARKET_MAKER_PRIVATE_KEY=0x... bun start run tasks.json
 
 | Field                            | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `exposureLimit`                  | The most, in ETH, all live bids may commit together; a GONDI and an OpenSea bid on one collection count once (see "OpenSea bids").                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `exposureLimit`                  | The most, in ETH, all live bids may commit together; a collection's GONDI and OpenSea collection bids and its trait bids count once (see "OpenSea bids" and "Trait bids").                                                                                                                                                                                                                                                                                                                                                                       |
 | `resaleLimit`                    | The most, in ETH, the `resaleBid` offers may commit together, apart from `exposureLimit` (needed with any `resaleBid`).                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `pollSeconds`                    | How often every task is re-checked (at least 5). Orders are refreshed at least two intervals before they expire, so they never lapse between rounds.                                                                                                                                                                                                                                                                                                                                                                                             |
 | `lossLimits`                     | `{ "dailyUsd", "weeklyUsd", "perCollection", "since" }`: stop bidding once the loss reaches a cap (optional; see "Loss limits" below).                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -316,6 +316,7 @@ A `listing` task sells one ERC-721 item for ETH:
 | `decay`                 | `{ "percent": 5, "everyHours": 6 }` lowers the `pricing` price 5% every 6 hours the bot has been listing the item, down to `minPrice` (optional; see "Lowering the price over time" below).                                                                       |
 | `bidExit`               | Without `tokenId` only: also sell held items into the best collection bid on GONDI or OpenSea, with a transaction (optional; see "Selling into other bids" below).                                                                                                |
 | `openSeaListing`        | Without `tokenId` only: also list held items on OpenSea, above their GONDI price, with no transaction (optional; see "Listing on OpenSea too" below).                                                                                                             |
+| `traits`                | Without `tokenId` only: `[{ "type": "Eyes", "value": "Zombie" }]` lists each held item with one of these traits against the other listings of its trait, not the collection (optional; see "Trait bids" below).                                                   |
 | `loanOffer`             | Without `tokenId` only: also offer a loan against each listed item, so a buyer can buy it now and pay later, with no transaction (optional; see "Loans against listed items" below).                                                                              |
 | `aboveCost`             | `{ "marginPercent": 0 }`: never list an item for less than it cost plus that margin, once royalties and fees are paid; needs `lossLimits` (optional; see "Never selling at a loss" below).                                                                        |
 | `reference`             | `{ "halfLifeHours": 24, "maxBelowPercent": 1 }`: never list more than 1% under the 24-hour moving average of the cheapest other listing (optional; see "Smoothed prices" below).                                                                                  |
@@ -636,6 +637,36 @@ It works as a collection bid does, with three things read for the trait:
   read from GONDI's index, which trails a purchase by up to a minute, so any item of the collection
   the wallet holds on-chain but the index does not show yet counts as one with the trait: a fill
   stops the task at once, and an unrelated purchase only makes it bid less for that minute.
+
+Trait bids share the collection's WETH with its collection bids and with each other: against
+`exposureLimit`, a collection's GONDI and OpenSea collection bids and its trait bids count as the
+largest of them. They stop on their own counts, though: a trait bid's `maxItems` counts the items
+with its trait, so after the collection bid buys an item without it, the trait bid still bids, and
+several can fill within one round. The wallet's WETH is what stops a second buy, since each bid
+checks its own price against the balance, so fund the wallet for as many items as it may buy.
+
+An item bought for its trait is worth that trait's price, not the collection's floor, so an
+inventory listing takes the same traits to sell it at that price:
+
+```json
+{
+  "id": "bayc-sell",
+  "kind": "listing",
+  "collection": "boredapeyachtclub",
+  "pricing": { "mode": "floor", "percent": 99.5 },
+  "minPrice": "5.2",
+  "maxPrice": "12",
+  "traits": [{ "type": "Eyes", "value": "Zombie" }]
+}
+```
+
+Each held item with one of `traits` is priced against the cheapest listing of another wallet's
+item with that trait, in ETH or WETH, rather than the collection's cheapest; with several, against
+the trait whose cheapest is highest. An item without them, and a trait listed under the
+collection's floor, leave the collection's floor. When none of the item's traits has another
+listing, its price is unknown rather than the collection's floor: the listing waits (`noPrice`),
+or asks `maxPrice` with `undercut`, and a live listing stays as it is, since a lower one could not
+be taken back. `minPrice` and `maxPrice` still bound the price.
 
 The trait is looked up by name on every round, so a typo fails the task (`unknown trait
 Background: Blu`) while the other tasks run. A trait bid takes one trait; trait offers on OpenSea

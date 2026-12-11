@@ -1,5 +1,5 @@
 import { basisPoints, BPS, percentOf } from './basisPoints';
-import type { ListingSnapshot, OwnListing } from './market';
+import type { ListingMarket, ListingSnapshot, OwnListing, TraitListing } from './market';
 import { aboveBy, belowBy } from './reference';
 import type { ListingPricingRule, ListingTask } from './task';
 
@@ -31,6 +31,40 @@ export type ListingDecision =
   | { type: 'place'; price: bigint }
   | { type: 'wait'; reason: ListingWaitReason; listing?: OwnListing }
   | { type: 'halt'; reason: 'filled' };
+
+/**
+ * The market one held item is listed against. An item with none of `traitListings`' traits gets the
+ * collection's. One with any of them is priced by its traits: against the trait whose cheapest
+ * other listing is highest, or the collection's floor when that is higher still, since a buyer
+ * after the trait cannot get it cheaper. When none of its traits has another listing, its price is
+ * unknown rather than the collection's floor, so the market has no competing ask and the listing
+ * waits (or asks `maxPrice` with `undercut`) instead of dropping to the floor, which it could not
+ * take back.
+ */
+export const itemListingMarket = (
+  market: ListingMarket,
+  tokenId: bigint,
+  traitListings: TraitListing[],
+): ListingMarket => {
+  const held = traitListings.filter((listing) => listing.held.includes(tokenId));
+  if (held.length === 0) return market;
+  const highest = held
+    .filter((listing) => listing.lowestCompetingAsk !== null)
+    .sort((first, second) =>
+      Number((second.lowestCompetingAsk ?? 0n) - (first.lowestCompetingAsk ?? 0n)),
+    )
+    .at(0);
+  if (!highest)
+    return { ...market, lowestCompetingAsk: null, lowestCompetingAskOnGondi: undefined };
+  const traitAsk = highest.lowestCompetingAsk ?? 0n;
+  return market.lowestCompetingAsk !== null && market.lowestCompetingAsk >= traitAsk
+    ? market
+    : {
+        ...market,
+        lowestCompetingAsk: traitAsk,
+        lowestCompetingAskOnGondi: highest.lowestCompetingAskOnGondi,
+      };
+};
 
 /** What an item cost the wallet, and what a sale of it pays away in royalties and fees. */
 export type ItemCost = { cost: bigint; feeBps: bigint };
