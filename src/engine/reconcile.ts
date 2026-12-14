@@ -125,17 +125,19 @@ const wantedQuantity = (task: BidTask, snapshot: BidSnapshot) => {
 };
 
 /**
- * How many items at `price` fit under `maxHeldValue` beside what the wallet already holds, valued
- * at the floor. `null` when it holds items but there is no floor to value them at.
+ * How many of `quantity` items at `price` fit under the task's `maxHeldValue` beside what the
+ * wallet already holds, valued at the floor; all of them without one. `null` when it holds items
+ * but there is no floor to value them at.
  */
-const valueCappedQuantity = (
-  maxHeldValue: bigint,
+const cappedQuantity = (
+  task: BidTask,
   snapshot: BidSnapshot,
   price: bigint,
   quantity: number,
 ): number | null => {
+  if (task.maxHeldValue === undefined) return quantity;
   if (snapshot.held > 0 && snapshot.floorPrice === null) return null;
-  const room = maxHeldValue - BigInt(snapshot.held) * (snapshot.floorPrice ?? 0n);
+  const room = task.maxHeldValue - BigInt(snapshot.held) * (snapshot.floorPrice ?? 0n);
   if (room <= 0n) return 0;
   return price === 0n ? quantity : Math.min(quantity, Number(room / price));
 };
@@ -201,10 +203,7 @@ const wallDecision = (
   const prices = ladderPrices(task, snapshot, referencePrice).slice(1);
   const price = prices.at(0);
   if (wanted <= 0 || price === undefined) return null;
-  const quantity =
-    task.maxHeldValue === undefined
-      ? wanted
-      : valueCappedQuantity(task.maxHeldValue, snapshot, price, wanted);
+  const quantity = cappedQuantity(task, snapshot, price, wanted);
   if (quantity === null || quantity <= 0) return null;
   if (waitReason(price * BigInt(quantity), snapshot, exposureAvailable)) return null;
   return bidDecision(prices, quantity, activeBids, task, now, pollSeconds);
@@ -291,10 +290,7 @@ const reconcileBids = ({
   }
   const prices = offerPrices(task, snapshot, referencePrice);
   const price = prices.at(0) ?? null;
-  const quantity =
-    price === null || task.maxHeldValue === undefined
-      ? wanted
-      : valueCappedQuantity(task.maxHeldValue, snapshot, price, wanted);
+  const quantity = price === null ? wanted : cappedQuantity(task, snapshot, price, wanted);
   if (price === null || quantity === null) {
     const capped = price === null && offerPrices(uncapped, snapshot, referencePrice).length > 0;
     return { type: 'wait', reason: capped ? 'rebuyCooldown' : 'noPrice', cancel: withdrawable };

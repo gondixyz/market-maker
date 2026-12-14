@@ -115,12 +115,11 @@ export type ExitSale = { proceeds: bigint; until: Date };
  * into a collection bid leaves the bid's other executions up, and the bot's outbid rule would
  * otherwise top that same bid the next round. `null` once every cooldown has run out.
  */
-export const rebuyCeiling = (sales: ExitSale[], now: Date): bigint | null =>
-  sales
-    .filter((sale) => sale.until > now)
-    .reduce<
-      bigint | null
-    >((lowest, sale) => (lowest === null || sale.proceeds - 1n < lowest ? sale.proceeds - 1n : lowest), null);
+export const rebuyCeiling = (sales: ExitSale[], now: Date): bigint | null => {
+  const live = sales.filter((sale) => sale.until > now).map((sale) => sale.proceeds);
+  if (live.length === 0) return null;
+  return live.reduce((lowest, proceeds) => (proceeds < lowest ? proceeds : lowest)) - 1n;
+};
 
 /**
  * The price of a `resaleBid` offer: the most it may pay for an item and still make `marginPercent`
