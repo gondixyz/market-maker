@@ -322,6 +322,7 @@ A `listing` task sells one ERC-721 item for ETH:
 | `traits`                | Without `tokenId` only: `[{ "type": "Eyes", "value": "Zombie" }]` lists each held item with one of these traits against the other listings of its trait, not the collection (optional; see "Trait bids" below).                                                   |
 | `loanOffer`             | Without `tokenId` only: also offer a loan against each listed item, so a buyer can buy it now and pay later, with no transaction (optional; see "Loans against listed items" below).                                                                              |
 | `aboveCost`             | `{ "marginPercent": 0 }`: never list an item for less than it cost plus that margin, once royalties and fees are paid; needs `lossLimits` (optional; see "Never selling at a loss" below).                                                                        |
+| `rebuyAfterSale`        | `{ "cooldownMinutes": 360, "marginPercent": 2 }`: after each sale, keep the collection's bids under what it brought in, net of fees, less 2%; needs `lossLimits` (optional; see "Not buying back dearer" below).                                                  |
 | `reference`             | `{ "halfLifeHours": 24, "maxBelowPercent": 1 }`: never list more than 1% under the 24-hour moving average of the cheapest other listing (optional; see "Smoothed prices" below).                                                                                  |
 | `behindGondi`           | `{ "percent": 1 }`: when the cheapest other listing is on GONDI, list at least 1% above it (optional; see "Sitting behind GONDI" below).                                                                                                                          |
 
@@ -385,6 +386,23 @@ whenever they ask more. This can lift it over `maxPrice`. The cost is the item's
 fills `lossLimits` reads, so it needs `lossLimits`, and an item bought before `lossLimits.since`, or
 received some other way, lists without that floor. An item the market has fallen below is held
 rather than sold, and keeps counting against `maxItems` and the loss caps at the floor.
+
+### Not buying back dearer
+
+A buyer can take a listing and sell the same item straight back into the collection's bid, which
+the bot's outbid rule keeps just over the market. `rebuyAfterSale` keeps every bid on the
+collection under what each sale brought in, for a while after it:
+
+```json
+"rebuyAfterSale": { "cooldownMinutes": 360, "marginPercent": 2 }
+```
+
+For `cooldownMinutes` (default 360) after each sale of an item the bot bought, by its listing, its
+OpenSea listing or `bidExit`, every bid task on the collection bids at most the sale's price, net of
+the collection's royalties and fees, less `marginPercent` (default 2); a task whose `minPrice`
+leaves no price under that waits on `rebuyCooldown`. So a buyer who sells the item straight back
+leaves the bot that margin. The sales are the fills `lossLimits` reads, so it needs `lossLimits`,
+and a restart keeps the cooldown, unlike `bidExit`'s `rebuyCooldownMinutes`.
 
 ### Smoothed prices
 

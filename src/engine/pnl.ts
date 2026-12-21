@@ -126,7 +126,7 @@ export const carriedCollections = (ledger: Ledger, now: Date) => {
 export const tradedCollections = (ledger: Ledger) => slugsOf(ledger.positions, ledger.sales);
 
 /** What a sale at `price` pays the seller: the price net of royalties and fees. */
-const netOf = (price: bigint, feeBps: bigint) => price - (price * feeBps) / BPS;
+export const netOf = (price: bigint, feeBps: bigint) => price - (price * feeBps) / BPS;
 
 /** What a sale made: its price net of fees over what the item cost. */
 const saleProfit = (sale: ClosedSale, feeBps: bigint) => netOf(sale.price, feeBps) - sale.cost;

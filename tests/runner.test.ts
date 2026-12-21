@@ -1645,6 +1645,64 @@ describe('Runner with a bid exit', () => {
   });
 });
 
+describe('Runner with rebuyAfterSale', () => {
+  const HOUR_MS = 60 * 60_000;
+  /** #1 bought at 9 ETH two hours before `NOW` and sold at 9.8 ETH one hour before it. */
+  const soldAnHourAgo = (market: FakeMarket) => {
+    market.tradeHistory = [
+      {
+        slug: 'pudgypenguins',
+        tokenId: 1n,
+        side: 'buy',
+        price: eth('9'),
+        timestamp: new Date(NOW.getTime() - 2 * HOUR_MS),
+      },
+      {
+        slug: 'pudgypenguins',
+        tokenId: 1n,
+        side: 'sell',
+        price: eth('9.8'),
+        timestamp: new Date(NOW.getTime() - HOUR_MS),
+      },
+    ];
+    market.market = { ...market.market, bestCompetingBid: eth('9.5') };
+  };
+  const runnerFor = (market: FakeMarket, rebuyAfterSale: object | undefined) =>
+    new Runner(
+      market,
+      tasksFileOf(
+        [
+          task('pudgy-buy', { maxPrice: '10' }),
+          listingTaskJson({ id: 'pudgy-all', tokenId: undefined, rebuyAfterSale }),
+        ],
+        LOSS_LIMITS,
+      ),
+      NOW,
+      () => NOW,
+    );
+
+  test.each([
+    ['outbids the best bid without it', undefined, eth('9.51')],
+    ['bids under the sale, net of 5.5% fees and less 2%, during the cooldown', {}, eth('9.07')],
+    ['outbids again once the cooldown has passed', { cooldownMinutes: 30 }, eth('9.51')],
+    ['takes the margin it is given', { marginPercent: 0 }, eth('9.26')],
+  ])('%s', async (_name, rebuyAfterSale, price) => {
+    const market = new FakeMarket();
+    soldAnHourAgo(market);
+    const runner = runnerFor(market, rebuyAfterSale);
+
+    await runner.round();
+
+    expect(market.placed.map((placed) => placed.price)).toEqual([price]);
+  });
+
+  test('needs lossLimits, which reads the sales', () => {
+    expect(() =>
+      tasksFileOf([listingTaskJson({ tokenId: undefined, rebuyAfterSale: {} })]),
+    ).toThrow('rebuyAfterSale needs lossLimits');
+  });
+});
+
 describe('Runner with a resale bid', () => {
   const exitTask = listingTaskJson({ id: 'pudgy-all', tokenId: undefined, bidExit: {} });
   const resaleTask = (id = 'pudgy-buy', overrides: object = {}) =>

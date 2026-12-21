@@ -1,8 +1,9 @@
 import { basisPoints, BPS, percentOf } from './basisPoints';
 import type { ExitOffer } from './market';
-import type { Position } from './pnl';
+import { type ClosedSale, netOf, type Position } from './pnl';
 import { floorToStep, type PriceStep } from './priceStep';
-import type { BidExit } from './task';
+import { belowBy } from './reference';
+import type { BidExit, RebuyAfterSale } from './task';
 
 const HOUR_MS = 60 * 60_000;
 
@@ -120,6 +121,26 @@ export const rebuyCeiling = (sales: ExitSale[], now: Date): bigint | null => {
   if (live.length === 0) return null;
   return live.reduce((lowest, proceeds) => (proceeds < lowest ? proceeds : lowest)) - 1n;
 };
+
+/**
+ * The cooldowns a listing task's `rebuyAfterSale` puts on its collection's bids, one per sale of
+ * `sales` whose cooldown has not run out at `now`: each holds the bids under what the sale brought
+ * in once `feeBps` of its price is paid away, less `marginPercent`, for `cooldownMinutes` from the
+ * sale. `rebuyCeiling` takes the lowest of them, so a buyer who sells the item straight back into
+ * a bid leaves the bot at least that margin.
+ */
+export const saleCooldowns = (
+  sales: ClosedSale[],
+  feeBps: bigint,
+  { cooldownMinutes, marginPercent }: RebuyAfterSale,
+  now: Date,
+): ExitSale[] =>
+  sales
+    .map((sale) => ({
+      proceeds: belowBy(netOf(sale.price, feeBps), marginPercent),
+      until: new Date(sale.timestamp.getTime() + cooldownMinutes * 60_000),
+    }))
+    .filter((cooldown) => cooldown.until > now);
 
 /**
  * The price of a `resaleBid` offer: the most it may pay for an item and still make `marginPercent`

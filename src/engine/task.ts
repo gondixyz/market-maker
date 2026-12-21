@@ -321,6 +321,19 @@ const task = z
         .object({ marginPercent: z.number().nonnegative().max(100).default(0) })
         .optional(),
       /**
+       * For `cooldownMinutes` after each sale of an item the bot bought, by listing or any other
+       * way, keep every bid on the collection under what the sale brought in once its royalties
+       * and fees are paid, less `marginPercent`, so a buyer who sells the item straight back into
+       * a bid leaves the bot that margin. The sales come from the fills `lossLimits` reads. Off
+       * when omitted; see `saleCooldowns`.
+       */
+      rebuyAfterSale: z
+        .object({
+          cooldownMinutes: z.number().positive().default(360),
+          marginPercent: z.number().nonnegative().max(100).default(2),
+        })
+        .optional(),
+      /**
        * Never list more than `maxBelowPercent` under the smoothed cheapest competing listing
        * (`referenceFields`), so a sudden dip does not pull the listing down with it. Off when
        * omitted.
@@ -472,6 +485,15 @@ const tasksFile = z
       path: ['lossLimits'],
     },
   )
+  .refine(
+    (file) =>
+      file.lossLimits !== undefined ||
+      !file.tasks.some((task) => task.enabled && task.kind === 'listing' && task.rebuyAfterSale),
+    {
+      message: 'rebuyAfterSale needs lossLimits: the sales are read from the fills it measures',
+      path: ['lossLimits'],
+    },
+  )
   .refine((file) => file.resaleLimit !== undefined || !resellsFills(file), {
     message: 'resaleBid needs resaleLimit: its offers do not count against exposureLimit',
     path: ['resaleLimit'],
@@ -498,6 +520,7 @@ export type Task = z.output<typeof task>;
 export type BidTask = Exclude<Task, { kind: 'listing' }>;
 export type ListingTask = Extract<Task, { kind: 'listing' }>;
 export type BidExit = NonNullable<ListingTask['bidExit']>;
+export type RebuyAfterSale = NonNullable<ListingTask['rebuyAfterSale']>;
 export type LoanOfferTerms = NonNullable<ListingTask['loanOffer']>;
 export type LossLimits = z.output<typeof lossLimits>;
 export type TasksFile = z.output<typeof tasksFile>;
@@ -507,6 +530,12 @@ export type TasksFile = z.output<typeof tasksFile>;
  * is either run whole or not at all.
  */
 export const parseTasksFile = (raw: unknown): TasksFile => tasksFile.parse(raw);
+
+/** The `rebuyAfterSale` of the enabled listing task on `slug` that sets one, if any. */
+export const rebuyAfterSaleOf = ({ tasks }: { tasks: Task[] }, slug: string) =>
+  tasks
+    .filter((task): task is ListingTask => task.enabled && task.kind === 'listing')
+    .find((task) => task.collection === slug && task.rebuyAfterSale)?.rebuyAfterSale;
 
 /** Whether any of the file's enabled listing tasks sells held items into other wallets' bids. */
 export function exitsIntoBids({ tasks }: { tasks: Task[] }) {
