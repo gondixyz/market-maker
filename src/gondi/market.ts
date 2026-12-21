@@ -74,6 +74,17 @@ const ACTIVE_STATUS = 'OrderStatus.Active';
 const OWN_ORDERS_PAGE = 50;
 const CLOSED_STATUSES: OrderStatus[] = ['Executed', 'Cancelled', 'Expired'];
 const MAX_CANCELS_PER_CALL = 50;
+/**
+ * How long after its start GONDI refuses to cancel a bid off-chain: the backend takes an off-chain
+ * cancel only once a bid is five minutes old by its created date (FLO-8250), and reports
+ * `cancelsOffChain: false` before then. Five minutes, plus a margin for the seconds between a bid's
+ * start time and when the backend records it, as for OpenSea.
+ */
+const OFF_CHAIN_CANCEL_DELAY_MS = 330_000;
+
+/** When GONDI first takes an off-chain cancel of a bid that started at `placedAt`. */
+const cancellableFrom = (placedAt: Date) =>
+  new Date(placedAt.getTime() + OFF_CHAIN_CANCEL_DELAY_MS);
 /** The most orders the API serves in one page of the competing bid book. */
 const BOOK_PAGE = 20;
 /** The most `floorPriceAt` samples one floor history read asks for. */
@@ -232,6 +243,7 @@ const toOwnBid = (order: ApiOrder): OwnBid => ({
   maxExecutions: order.maxExecutions,
   active: order.status === ACTIVE_STATUS,
   cancelsOffChain: order.cancelsOffChain,
+  cancellableFrom: cancellableFrom(order.startTime),
 });
 
 /**
@@ -447,6 +459,7 @@ export class GondiMarket implements Market, LoanVenue {
       maxExecutions: quantity,
       active: true,
       cancelsOffChain: true,
+      cancellableFrom: cancellableFrom(placedAt),
     };
   }
 
