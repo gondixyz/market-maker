@@ -382,6 +382,28 @@ describe('reconcile with a bid the marketplace will not cancel yet', () => {
     ).toEqual({ type: 'wait', reason: 'lossLimit', cancel: [recent] });
   });
 
+  test.each([
+    [
+      'filled',
+      {
+        snapshot: snapshotOf({
+          ownBids: [bidOf({ id: 'filled', active: false, executions: 1 }), recent],
+        }),
+      },
+    ],
+    [
+      'floorMoved',
+      {
+        task: taskOf({ haltOnFloorMovePercent: 10 }),
+        snapshot: snapshotOf({ floorPrice: eth('12'), ownBids: [recent] }),
+      },
+    ],
+  ] as const)('halts on %s without cancelling it', (reason, overrides) => {
+    const old = bidOf({ id: 'old', placedAt: new Date('2029-12-31T22:00:00Z') });
+    const snapshot = { ...overrides.snapshot, ownBids: [...overrides.snapshot.ownBids, old] };
+    expect(decide({ ...overrides, snapshot })).toEqual({ type: 'halt', reason, cancel: [old] });
+  });
+
   test('replaces it as usual once it can be cancelled', () => {
     const snapshot = snapshotOf({ bestCompetingBid: eth('8.5'), ownBids: [recent] });
     expect(decide({ snapshot, now: new Date(NOW.getTime() + 60_000) })).toEqual({

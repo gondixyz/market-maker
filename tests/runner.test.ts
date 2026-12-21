@@ -381,6 +381,21 @@ describe('Runner', () => {
     ]);
   });
 
+  test('cancel-all withdraws what it can and names the bids the marketplace will not cancel yet', async () => {
+    const market = new FakeMarket();
+    const runner = runnerFor(market, [task('first'), task('second', { collection: 'azuki' })]);
+    await runner.round();
+    market.ownBids[0].cancellableFrom = new Date(NOW.getTime() + 60_000);
+
+    await expect(runner.cancelAll()).rejects.toThrow(
+      'first: bids 100 cannot be cancelled before 2030-01-01T00:01:00.000Z',
+    );
+
+    expect(market.cancelled).toEqual(['101']);
+    expect(runner.states().get('first')).toMatchObject({ status: 'bidding' });
+    expect(runner.states().get('second')).toEqual({ status: 'halted', reason: 'cancelledAll' });
+  });
+
   test('cancel-all withdraws the other tasks when one cannot be read', async () => {
     const market = new FakeMarket();
     const runner = runnerFor(market, [task('first'), task('second', { collection: 'azuki' })]);
@@ -1308,6 +1323,41 @@ describe('Runner on a crossed book', () => {
 
     expect(market.placedListings).toEqual([]);
     expect(runner.states().get('pudgy-3950')).toEqual({ status: 'waiting', reason: 'crossedBook' });
+  });
+
+  test('withdraws a bid a floor-move halt left up once the marketplace takes its cancel', async () => {
+    const market = new FakeMarket();
+    let now = NOW;
+    const runner = new Runner(
+      market,
+      tasksFileOf([task('punks', { haltOnFloorMovePercent: 10 })]),
+      NOW,
+      () => now,
+    );
+    const reports: RoundReport[] = [];
+    runner.on('round', (report) => reports.push(report));
+    await runner.round();
+    market.ownBids.push(bidOf({ id: 'old', placedAt: new Date('2029-12-31T22:00:00Z') }));
+    market.ownBids[0].cancellableFrom = new Date(NOW.getTime() + 60_000);
+    market.market = { ...market.market, floorPrice: eth('12') };
+
+    await runner.round();
+    expect([runner.states().get('punks'), market.cancelled]).toEqual([
+      { status: 'halted', reason: 'floorMoved' },
+      ['old'],
+    ]);
+    expect(reports.at(-1)?.committed).toBe(eth('8.01'));
+
+    market.market = { ...market.market, floorPrice: eth('10') };
+    now = new Date(NOW.getTime() + 60_000);
+    await runner.round();
+
+    expect([runner.states().get('punks'), market.cancelled, market.placed]).toEqual([
+      { status: 'halted', reason: 'floorMoved' },
+      ['old', '100'],
+      [expect.objectContaining({ price: eth('8.01') })],
+    ]);
+    expect(reports.at(-1)?.committed).toBe(0n);
   });
 
   test('takes the reference floor from the first clean book, not a crossed one', async () => {

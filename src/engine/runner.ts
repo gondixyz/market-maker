@@ -44,6 +44,7 @@ import {
 } from './pnl';
 import { offerPrices } from './pricing';
 import {
+  cancellableAt,
   type Decision,
   type HaltReason,
   isResaleWait,
@@ -365,6 +366,13 @@ const isHeldBackPastSale = (state: TaskState) => {
   return reason !== undefined && !WAITS_A_SALE_ENDS.has(reason);
 };
 
+/** Names `bids`, which the marketplace will not cancel yet, and when the last of them can be. */
+const describeNotYetCancellable = (bids: OwnBid[]) => {
+  const from = Math.max(...bids.map((bid) => bid.cancellableFrom?.getTime() ?? 0));
+  const ids = bids.map((bid) => bid.id).join(', ');
+  return `bids ${ids} cannot be cancelled before ${new Date(from).toISOString()}`;
+};
+
 const isBidRun = (run: TaskRun): run is TaskRun<BidTask> => run.task.kind !== 'listing';
 const isListingRun = (run: TaskRun): run is TaskRun<ListingTask> => run.task.kind === 'listing';
 
@@ -522,7 +530,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
 
   /**
    * Counts what disabled bid tasks' leftover bids commit, then advances every task that is not
-   * halted, and emits the round's `RoundReport` as `round`.
+   * halted, withdraws what a halt left up (`withdrawHaltedBids`), and emits the round's
+   * `RoundReport` as `round`.
    */
   async round() {
     const startedAt = this.now();
@@ -537,6 +546,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
     }
     for (const run of this.runs) {
       if (run.state.status !== 'halted') await this.advance(run, loss);
+      else if (isBidRun(run) && run.task.enabled && run.orders.length > 0) {
+        await this.withdrawHaltedBids(run);
+      }
     }
     const finishedAt = this.now();
     this.emit('round', {
@@ -556,8 +568,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * The kill switch: stops the loop, waits out a round under way so it cannot place a bid after
    * the withdrawal, then withdraws every task's active bids and halts every task. Each task is
    * withdrawn on its own, so one that fails leaves the others' withdrawal intact; the failed ones
-   * are named in the error thrown at the end and keep their state. Listings stay live until they
-   * expire: cancelling one costs a transaction.
+   * are named in the error thrown at the end and keep their state. A bid the marketplace will not
+   * cancel yet (`cancellableFrom`) fails its task the same way, after the task's other bids are
+   * withdrawn, with when to retry. Listings stay live until they expire: cancelling one costs a
+   * transaction.
    */
   async cancelAll() {
     await this.stop();
@@ -575,7 +589,14 @@ export class Runner extends EventEmitter<RunnerEvents> {
       try {
         const snapshot = await this.market.snapshot(scopeOf(run.task), this.startedAt);
         const active = snapshot.ownBids.filter((bid) => bid.active);
-        if (active.length > 0) await this.market.cancelBids(active);
+        const withdrawable = cancellableAt(active, this.now());
+        if (withdrawable.length > 0) await this.market.cancelBids(withdrawable);
+        const left = active.filter((bid) => !withdrawable.includes(bid));
+        if (left.length > 0) {
+          this.book(run, left);
+          failures.push(`${run.task.id}: ${describeNotYetCancellable(left)}`);
+          continue;
+        }
         run.commitment = 0n;
         run.resaleCommitment = 0n;
         run.orders = [];
@@ -773,6 +794,26 @@ export class Runner extends EventEmitter<RunnerEvents> {
       this.book(
         run,
         snapshot.ownBids.filter((bid) => bid.active),
+      );
+    } catch {
+      return;
+    }
+  }
+
+  /**
+   * Withdraws the bids a halt left up because the marketplace would not cancel them yet
+   * (`cancellableFrom`), each once it can, so a halted task keeps nothing up past that. A failed
+   * read or cancel keeps the task halted and is retried on the next round.
+   */
+  private async withdrawHaltedBids(run: TaskRun<BidTask>) {
+    try {
+      const snapshot = await this.market.snapshot(scopeOf(run.task), this.startedAt);
+      const active = snapshot.ownBids.filter((bid) => bid.active);
+      const withdrawable = cancellableAt(active, this.now());
+      if (withdrawable.length > 0) await this.market.cancelBids(withdrawable);
+      this.book(
+        run,
+        active.filter((bid) => !withdrawable.includes(bid)),
       );
     } catch {
       return;
