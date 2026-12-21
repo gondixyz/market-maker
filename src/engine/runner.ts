@@ -24,6 +24,7 @@ import type {
   MirrorListing,
   OwnBid,
   OwnListing,
+  TopOfBook,
   TraitListing,
   Venue,
 } from './market';
@@ -96,6 +97,8 @@ export type TaskState =
 export type LiveOrder = {
   side: 'bid' | 'listing';
   id: string;
+  /** Where it is posted: a bid on its own venue, a listing always on GONDI. */
+  venue: Venue;
   /** The item a listing sells; `undefined` for a bid. */
   tokenId: bigint | undefined;
   price: bigint;
@@ -194,7 +197,15 @@ export type RoundReport = {
   /** The profit since `lossLimits.since`; `undefined` without `lossLimits` or while unmeasured. */
   pnl: PnlReport | undefined;
   tasks: TaskReport[];
+  /**
+   * The top of book of every task's collection on the market's own book, for the dashboards;
+   * empty when the market cannot tell. A collection whose read failed is left out.
+   */
+  topOfBook: CollectionTopOfBook[];
 };
+
+/** One collection's `TopOfBook`, by its slug. */
+export type CollectionTopOfBook = TopOfBook & { collection: string };
 
 type RunnerEvents = {
   state: [taskId: string, state: TaskState];
@@ -255,6 +266,7 @@ const lossLimitReached = (loss: LossReport | undefined, slug: string) =>
 const bidOrder = (bid: OwnBid): LiveOrder => ({
   side: 'bid',
   id: bid.id,
+  venue: bid.venue,
   tokenId: undefined,
   price: bid.price,
   remaining: remaining(bid),
@@ -264,6 +276,7 @@ const bidOrder = (bid: OwnBid): LiveOrder => ({
 const listingOrder = (listing: OwnListing, tokenId: bigint): LiveOrder => ({
   side: 'listing',
   id: String(listing.id),
+  venue: 'gondi',
   tokenId,
   price: listing.price,
   remaining: 1,
@@ -550,6 +563,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         await this.withdrawHaltedBids(run);
       }
     }
+    const topOfBook = await this.readTopOfBook();
     const finishedAt = this.now();
     this.emit('round', {
       finishedAt,
@@ -561,7 +575,27 @@ export class Runner extends EventEmitter<RunnerEvents> {
       fills: [...this.fillsRead.values()],
       pnl,
       tasks: this.runs.map((run) => ({ ...run })),
+      topOfBook,
     });
+  }
+
+  /**
+   * The top of book of every task's collection, one collection after another, so a round adds
+   * two reads per collection rather than a burst. A failed read leaves its collection out: the
+   * dashboards show a gap, and the tasks, which never price from it, carry on.
+   */
+  private async readTopOfBook(): Promise<CollectionTopOfBook[]> {
+    const { topOfBook } = this.market;
+    if (!topOfBook) return [];
+    const books: CollectionTopOfBook[] = [];
+    for (const collection of new Set(this.runs.map((run) => run.task.collection))) {
+      try {
+        books.push({ collection, ...(await topOfBook.call(this.market, collection)) });
+      } catch {
+        continue;
+      }
+    }
+    return books;
   }
 
   /**

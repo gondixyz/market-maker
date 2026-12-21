@@ -16,6 +16,7 @@ import type {
   OwnListing,
   OwnLoanOffer,
   SaleTerms,
+  TopOfBook,
   Trait,
   TraitListing,
 } from '../src/engine/market';
@@ -185,6 +186,15 @@ export class FakeMarket implements Market {
 
   async ethUsdPrice() {
     return this.ethUsd;
+  }
+
+  /** Each collection's top of book; a collection left out fails its read. */
+  topOfBooks: Record<string, TopOfBook> = {};
+
+  async topOfBook(slug: string) {
+    const book = this.topOfBooks[slug];
+    if (!book) throw new Error(`no top of book for ${slug}`);
+    return book;
   }
 
   /** The floor every timestamp of `floorHistory` had; unset makes it throw, as a price replay does. */

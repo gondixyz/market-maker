@@ -50,6 +50,9 @@ class StubApi {
   heldItems: HeldNft[] = [];
   heldReads: unknown[] = [];
   royalties: { beneficiary: string; percentage: number; required: boolean }[] = [];
+  /** GONDI's own book, every wallet's orders, best first on each side. */
+  gondiBook: Record<'BID' | 'ASK', ApiOrder[]> = { BID: [], ASK: [] };
+  gondiBookReads: OrdersFilter[] = [];
 
   constructor(
     private readonly collectionId = 7,
@@ -92,6 +95,10 @@ class StubApi {
   }
 
   async orders(filter: OrdersFilter) {
+    if (filter.marketplaces && !filter.makers) {
+      this.gondiBookReads.push(filter);
+      return { orders: this.gondiBook[filter.side], nextCursor: null };
+    }
     if (filter.makers) this.ownReads.push(filter);
     if (filter.excludeMakers) {
       this.competingReads.push(filter);
@@ -559,6 +566,39 @@ describe('GondiMarket.floorHistory', () => {
     await expect(
       marketOn(new StubApi(), new StubApi()).floorHistory('pudgypenguins', [new Date()]),
     ).rejects.toThrow('no floor history');
+  });
+});
+
+describe('GondiMarket top of book', () => {
+  test("takes each side's best live GONDI order, the wallet's own included", async () => {
+    const api = new StubApi();
+    const expired = { expiration: new Date(Date.now() - MINUTE) };
+    api.gondiBook = {
+      BID: [bid(1, 1, { price: eth('3'), ...expired }), bid(2, 1, { price: eth('2.4') })],
+      ASK: [
+        bid(3, 1, { price: eth('2.5'), isAsk: true, ...expired }),
+        bid(4, 1, { price: eth('2.6'), isAsk: true }),
+      ],
+    };
+
+    expect(await marketOn(api).topOfBook('pudgypenguins')).toEqual({
+      bestBid: eth('2.4'),
+      bestAsk: eth('2.6'),
+    });
+    expect(
+      api.gondiBookReads.map((read) => [read.side, read.marketplaces, read.orderTypes]),
+    ).toEqual([
+      ['BID', ['NATIVE'], ['COLLECTION']],
+      ['ASK', ['NATIVE'], ['SINGLE_NFT']],
+    ]);
+    expect(api.gondiBookReads.every((read) => read.excludeMakers === undefined)).toBe(true);
+  });
+
+  test('has no price on a side without a live GONDI order', async () => {
+    expect(await marketOn(new StubApi()).topOfBook('pudgypenguins')).toEqual({
+      bestBid: null,
+      bestAsk: null,
+    });
   });
 });
 
