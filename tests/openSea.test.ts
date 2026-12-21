@@ -87,7 +87,10 @@ const COLLECTION = {
 
 type Request = { url: string; method: string; headers: Record<string, string>; body: unknown };
 
-/** An OpenSea API answering each path from `routes` (matched by prefix), recording every request. */
+/**
+ * An OpenSea API answering each path from `routes` (matched by prefix, a `null` route answering
+ * 404), recording every request.
+ */
 const fakeOpenSea = (routes: Record<string, unknown>) => {
   const requests: Request[] = [];
   const send = (async (url: string, init: RequestInit) => {
@@ -101,7 +104,7 @@ const fakeOpenSea = (routes: Record<string, unknown>) => {
     const route = Object.keys(routes)
       .sort((first, second) => second.length - first.length)
       .find((prefix) => path.startsWith(prefix));
-    return route
+    return route && routes[route] !== null
       ? Response.json(routes[route])
       : Response.json({ errors: ['not found'] }, { status: 404 });
   }) as unknown as typeof fetch;
@@ -194,6 +197,7 @@ const marketWith = (
   approved = true,
 ) => {
   const opensea = fakeOpenSea({
+    [`chain/ethereum/contract/${BAYC}`]: { collection: 'boredapeyachtclub' },
     'collections/boredapeyachtclub': COLLECTION,
     'offers/build': BUILT,
     offers: { order_hash: ORDER_HASH },
@@ -378,7 +382,7 @@ describe('OpenSeaMarket listings', () => {
 
     const mirrors = await market.mirrorListings('boredapeyachtclub');
 
-    expect(requests[0].url).toBe(
+    expect(requests.at(-1)?.url).toBe(
       `listings/collection/boredapeyachtclub/all?limit=100&maker=${account.address}`,
     );
     expect(mirrors).toEqual([
@@ -609,6 +613,47 @@ describe('OpenSeaMarket', () => {
 
       expect((await market.snapshot(SCOPE)).ownBids).toEqual([]);
     });
+  });
+
+  test('reads and posts under the slug OpenSea gives the contract when it no longer knows GONDI’s', async () => {
+    const { market, requests } = marketWith({
+      'collections/boredapeyachtclub': null,
+      [`chain/ethereum/contract/${BAYC}`]: { collection: 'renamed-apes' },
+      'collections/renamed-apes': COLLECTION,
+      'offers/collection/renamed-apes': { offers: [] },
+    });
+
+    await market.snapshot(SCOPE);
+    await market.placeBid({
+      scope: SCOPE,
+      price: eth('5'),
+      quantity: 1,
+      expiration: new Date(Date.now() + 600_000),
+    });
+
+    const paths = requests.map((request) => request.url.split('?')[0]);
+    expect(paths.filter((path) => path.startsWith('chain/'))).toHaveLength(1);
+    expect(paths).toContain('offers/collection/renamed-apes');
+    expect(paths).toContain('offers/collection/renamed-apes/all');
+    expect(paths.filter((path) => path.includes('boredapeyachtclub'))).toEqual([
+      'collections/boredapeyachtclub',
+    ]);
+    const posted = requests.find((request) => request.url === 'offers');
+    expect(posted?.body).toMatchObject({ criteria: { collection: { slug: 'renamed-apes' } } });
+  });
+
+  test('keeps GONDI’s slug while OpenSea knows it, whatever collection the contract names', async () => {
+    const { market, requests } = marketWith({
+      [`chain/ethereum/contract/${BAYC}`]: { collection: 'another-project-on-the-core' },
+    });
+
+    await market.snapshot(SCOPE);
+    await market.snapshot(SCOPE);
+
+    const paths = requests.map((request) => request.url.split('?')[0]);
+    expect(paths.some((path) => path.startsWith('chain/'))).toBe(false);
+    expect(paths.filter((path) => path === 'collections/boredapeyachtclub')).toHaveLength(1);
+    expect(paths).toContain('offers/collection/boredapeyachtclub');
   });
 
   test('refuses to run off mainnet', () => {
