@@ -546,6 +546,63 @@ describe('Runner with loss limits', () => {
     expect(runner.states().get('punks')).toMatchObject(state);
   });
 
+  describe('an item bought for its trait, over the collection floor', () => {
+    const zombie = { type: 'Eyes', value: 'Zombie' };
+    const marketHoldingZombie = () => {
+      const market = new FakeMarket();
+      market.tradeHistory = [underwaterBuy(NOW)];
+      market.traitListings = [{ trait: zombie, held: [1n], lowestCompetingAsk: eth('12') }];
+      return market;
+    };
+    const bid = task('punks');
+
+    test.each([
+      ['a trait bid', task('zombie', { kind: 'traitBid', trait: zombie })],
+      ["a listing's traits", listingTaskJson({ tokenId: undefined, traits: [zombie] })],
+    ])('keeps the bids on when %s names it', async (_case, naming) => {
+      const runner = runnerFor(marketHoldingZombie(), [bid, naming], LOSS_LIMITS);
+
+      await runner.round();
+
+      expect(runner.states().get('punks')).toMatchObject({ status: 'bidding' });
+    });
+
+    test("counts against the collection's floor when its trait cannot be read", async () => {
+      const market = marketHoldingZombie();
+      market.traitListing = async () => {
+        throw new Error('API unavailable');
+      };
+      const naming = task('zombie', { kind: 'traitBid', trait: zombie });
+      const runner = runnerFor(market, [bid, naming], LOSS_LIMITS);
+
+      await runner.round();
+
+      expect(runner.states().get('punks')).toEqual({ status: 'waiting', reason: 'lossLimit' });
+    });
+
+    test('is measured from its trait once sold', async () => {
+      const market = marketHoldingZombie();
+      market.historicFloor = eth('10');
+      const bought = underwaterBuy(new Date(NOW.getTime() - 8 * 24 * 60 * 60_000));
+      market.tradeHistory = [{ ...bought, price: eth('12') }];
+      const naming = task('zombie', { kind: 'traitBid', trait: zombie });
+      const runner = runnerFor(market, [bid, naming], LOSS_LIMITS);
+      await runner.round();
+      expect(runner.states().get('punks')).toMatchObject({ status: 'bidding' });
+      market.traitListings = [{ trait: zombie, held: [], lowestCompetingAsk: eth('12') }];
+      market.tradeHistory.push({
+        ...bought,
+        side: 'sell' as const,
+        price: eth('10.5'),
+        timestamp: NOW,
+      });
+
+      await runner.round();
+
+      expect(runner.states().get('punks')).toEqual({ status: 'waiting', reason: 'lossLimit' });
+    });
+  });
+
   test("counts a carried item's loss when a dust print sits on the window's start", async () => {
     const market = new FakeMarket();
     market.floorHistory = async (_slug, timestamps) =>

@@ -94,7 +94,8 @@ and the README's "Download" say how to open them.
   each listed item held, where a listing's `decay` starts, so a restart lists at full price again,
   each task's `reference` moving averages, which a restart seeds again from GONDI's floor history (a
   trait's has none, so it starts at the first price read), each
-  collection's floor at the start of the loss windows, which a restart reads again, and which
+  collection's floor at the start of the loss windows, which a restart reads again, the trait floor
+  each item was last valued at, which a restart forgets for the items already sold, and which
   `openSeaListing` tasks may still have OpenSea listings to cancel, and which `loanOffer` tasks
   may still have loan offers to hide.
 - **Decisions are pure.** New behavior goes into `reconcile` or `pricing` with a table-style test,

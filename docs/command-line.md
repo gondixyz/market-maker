@@ -236,6 +236,16 @@ at midnight cannot hide a loss) net of fees, but never more than it paid.
   fee, minus that starting worth. A held item only ever adds loss: one worth more counts as zero,
   since the floor may be the bot's own listing.
 
+A held item with a trait the tasks file names, in a `traitBid` or a listing's `traits`, is valued at
+that trait's floor instead: the cheapest listing of another wallet's item with it, the highest with
+several traits, and never less than the collection's floor. So an item bought for its trait does not
+count as a loss for costing more than the collection's floor. No history of a trait's floor is
+kept, so its worth when a window started assumes the trait moved with the collection since: a fall
+of the trait alone counts only for an item bought in that window, or once the item sells under it.
+While nothing else with the trait is listed, or its floor cannot be read, the item is valued at the
+collection's floor. After a restart, the sale of an item sold before it is measured from the
+collection's floor too. The caps stay a percent of the collection's floor.
+
 So an item bought last week and underwater since adds nothing to today unless the floor falls
 further, and a loss carried from yesterday does not stop today's bids. When the floor at a window's
 start cannot be read, the item counts against what it paid, the whole loss, rather than less.
