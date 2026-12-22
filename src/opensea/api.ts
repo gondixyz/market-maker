@@ -201,6 +201,16 @@ const wireParameters = ({ parameters }: SignedOrder) => {
   };
 };
 
+/** A refusal from OpenSea's API, with the HTTP status it answered. */
+export class OpenSeaApiError extends Error {
+  constructor(
+    readonly status: number,
+    reason: string,
+  ) {
+    super(`OpenSea answered ${status}: ${reason}`);
+  }
+}
+
 /**
  * OpenSea's REST API, with the operator's own key: reads a collection's offers and fees, and
  * builds, posts and cancels the wallet's collection offers.
@@ -251,16 +261,6 @@ const wireParameters = ({ parameters }: SignedOrder) => {
  *   `fulfillAdvancedOrder` answer, whose arguments are `advancedOrder`, `criteriaResolvers`,
  *   `fulfillerConduitKey` and `recipient`.
  */
-/** A refusal from OpenSea's API, with the HTTP status it answered. */
-export class OpenSeaApiError extends Error {
-  constructor(
-    readonly status: number,
-    reason: string,
-  ) {
-    super(`OpenSea answered ${status}: ${reason}`);
-  }
-}
-
 export class OpenSeaApi {
   constructor(
     private readonly apiKey: string,
