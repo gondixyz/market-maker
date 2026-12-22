@@ -299,6 +299,8 @@ export class GondiMarket implements Market, LoanVenue {
   private readonly listingCollections = new Map<string, ListingCollection>();
   private readonly nftIds = new Map<string, number>();
   private readonly traitIds = new Map<string, number>();
+  /** The `heldNfts` reads under way, by collection. */
+  private readonly heldNftsReads = new Map<string, Promise<HeldNft[]>>();
   private readonly closedBidsReads = new Map<string, ClosedBidsRead>();
 
   /**
@@ -512,8 +514,19 @@ export class GondiMarket implements Market, LoanVenue {
   }
 
   async heldItems(slug: string) {
-    const items = await this.api.heldNfts({ slug, owner: this.account });
+    const items = await this.heldNfts(slug);
     return items.map((item) => item.tokenId);
+  }
+
+  /** The wallet's items of the collection; reads asked for while one is under way share it. */
+  private heldNfts(slug: string): Promise<HeldNft[]> {
+    const pending = this.heldNftsReads.get(slug);
+    if (pending) return pending;
+    const read = this.api
+      .heldNfts({ slug, owner: this.account })
+      .finally(() => this.heldNftsReads.delete(slug));
+    this.heldNftsReads.set(slug, read);
+    return read;
   }
 
   async listingMarket(slug: string): Promise<ListingMarket> {
@@ -546,18 +559,18 @@ export class GondiMarket implements Market, LoanVenue {
   }
 
   async traitListing(slug: string, trait: Trait): Promise<TraitListing> {
-    const [items, lowestAsk] = await Promise.all([
-      this.api.heldNfts({ slug, owner: this.account }),
-      this.api.traitAsk({
-        slug,
-        trait,
-        excludeOwner: this.account,
-        currencies: [zeroAddress, WETH],
-      }),
-    ]);
+    const items = await this.heldNfts(slug);
+    const held = items.filter((item) => hasTrait(item, trait)).map((item) => item.tokenId);
+    if (held.length === 0) return { trait, held, lowestCompetingAsk: null };
+    const lowestAsk = await this.api.traitAsk({
+      slug,
+      trait,
+      excludeTokenIds: held,
+      currencies: [zeroAddress, WETH],
+    });
     return {
       trait,
-      held: items.filter((item) => hasTrait(item, trait)).map((item) => item.tokenId),
+      held,
       lowestCompetingAsk: lowestAsk?.price ?? null,
       lowestCompetingAskOnGondi: lowestAsk?.marketPlace === NATIVE_MARKETPLACE,
     };

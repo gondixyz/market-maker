@@ -116,7 +116,10 @@ export type TraitListing = {
   trait: Trait;
   /** The token ids of the items with the trait the wallet holds. */
   held: bigint[];
-  /** The cheapest active listing of an item with the trait another wallet holds, or `null`. */
+  /**
+   * The cheapest active listing of an item with the trait another wallet holds, or `null` with none,
+   * or when `held` is empty, as nothing is priced from it then.
+   */
   lowestCompetingAsk: bigint | null;
   /** Whether `lowestCompetingAsk` is a GONDI listing; unset when the market cannot tell. */
   lowestCompetingAskOnGondi?: boolean;

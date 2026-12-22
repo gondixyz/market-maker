@@ -3,7 +3,7 @@ import type { Gondi } from 'gondi';
 import { zeroAddress } from 'viem';
 
 import type { BidScope, ExitOffer } from '../src/engine/market';
-import type { ApiOrder, GondiApi, HeldNft, OrdersFilter } from '../src/gondi/api';
+import type { ApiOrder, GondiApi, HeldNft, OrdersFilter, TraitAsk } from '../src/gondi/api';
 import { bidLevels, GondiMarket, MULTI_SOURCE_LOAN, SEAPORT, WETH } from '../src/gondi/market';
 import { bidOf, eth } from './fakeMarket';
 
@@ -49,6 +49,8 @@ class StubApi {
   traitReads: unknown[][] = [];
   heldItems: HeldNft[] = [];
   heldReads: unknown[] = [];
+  traitAskRead: TraitAsk | null = null;
+  readonly traitAskReads: unknown[] = [];
   royalties: { beneficiary: string; percentage: number; required: boolean }[] = [];
   /** GONDI's own book, every wallet's orders, best first on each side. */
   gondiBook: Record<'BID' | 'ASK', ApiOrder[]> = { BID: [], ASK: [] };
@@ -87,6 +89,11 @@ class StubApi {
   async traitMarket(...args: unknown[]) {
     this.traitReads.push(args);
     return this.trait;
+  }
+
+  async traitAsk(filter: unknown) {
+    this.traitAskReads.push(filter);
+    return this.traitAskRead;
   }
 
   async heldNfts(filter: unknown) {
@@ -264,6 +271,44 @@ describe('GondiMarket', () => {
     expect(heldUntil('1')).toBe(old.startTime.getTime() + 330_000);
     expect(heldUntil('2')).toBeGreaterThan(Date.now());
     expect(heldUntil('1')).toBeLessThan(Date.now());
+  });
+});
+
+describe('GondiMarket trait listings', () => {
+  const RED = { type: 'Background', value: 'Red' };
+
+  test('reads the held items once and the listings of the traits they have only', async () => {
+    const api = new StubApi(7, 100n);
+    api.heldItems = [
+      { tokenId: 1n, traits: [BLUE] },
+      { tokenId: 2n, traits: [] },
+    ];
+    api.traitAskRead = { price: 5n, marketPlace: 'MarketPlace.Native' };
+    const market = marketOn(api);
+
+    const [blue, red, held] = await Promise.all([
+      market.traitListing('pudgypenguins', BLUE),
+      market.traitListing('pudgypenguins', RED),
+      market.heldItems('pudgypenguins'),
+    ]);
+
+    expect(blue).toEqual({
+      trait: BLUE,
+      held: [1n],
+      lowestCompetingAsk: 5n,
+      lowestCompetingAskOnGondi: true,
+    });
+    expect(red).toEqual({ trait: RED, held: [], lowestCompetingAsk: null });
+    expect(held).toEqual([1n, 2n]);
+    expect(api.heldReads).toHaveLength(1);
+    expect(api.traitAskReads).toEqual([
+      {
+        slug: 'pudgypenguins',
+        trait: BLUE,
+        excludeTokenIds: [1n],
+        currencies: [zeroAddress, WETH],
+      },
+    ]);
   });
 });
 

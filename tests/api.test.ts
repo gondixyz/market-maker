@@ -311,7 +311,6 @@ describe('GondiApi', () => {
   });
 
   describe('traitAsk', () => {
-    const WALLET: Address = '0xf29b962ba52321f0965fda8aa7c47eca267d8971';
     const ZOMBIE = { type: 'Eyes', value: 'Zombie' };
     const CURRENCIES: Address[] = ['0x0000000000000000000000000000000000000000'];
     const askOf = (edges: object[]) => {
@@ -322,22 +321,19 @@ describe('GondiApi', () => {
         ask: api.traitAsk({
           slug: 'boredapeyachtclub',
           trait: ZOMBIE,
-          excludeOwner: WALLET,
+          excludeTokenIds: [7n],
           currencies: CURRENCIES,
         }),
       };
     };
 
     test("reads the cheapest other wallet's listing with the trait, and asks for it by name", async () => {
+      const listed = (tokenId: string, value: string, marketPlace: string) => ({
+        node: { tokenId, nftPriceSample: { value, order: { marketPlace } } },
+      });
       const { post, ask } = askOf([
-        {
-          node: {
-            nftPriceSample: {
-              value: '9660000000000000000',
-              order: { marketPlace: 'MarketPlace.OpenSea' },
-            },
-          },
-        },
+        listed('7', '9500000000000000000', 'MarketPlace.Native'),
+        listed('8', '9660000000000000000', 'MarketPlace.OpenSea'),
       ]);
 
       expect(await ask).toEqual({
@@ -351,8 +347,8 @@ describe('GondiApi', () => {
       expect(JSON.parse(init.body as string).variables).toEqual({
         slug: 'boredapeyachtclub',
         traits: [{ key: 'Eyes', values: ['Zombie'] }],
-        excludeOwners: [WALLET],
         currencyAddresses: CURRENCIES,
+        first: 2,
       });
     });
 

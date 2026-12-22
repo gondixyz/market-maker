@@ -1177,7 +1177,16 @@ export class Runner extends EventEmitter<RunnerEvents> {
       const itemListing = itemListings[index];
       const scope = { slug, tokenId };
       if (!held.includes(tokenId)) continue;
-      const exited = exitMarket && (await this.exitItem(run.task, scope, exitMarket, held.length));
+      const itemMarket = itemListingMarket(listingMarket, tokenId, traitListings);
+      const exited =
+        exitMarket &&
+        (await this.exitItem(
+          run.task,
+          scope,
+          exitMarket,
+          held.length,
+          itemMarket !== listingMarket,
+        ));
       if (exited) exitMarket = undefined;
       if (exited?.status === 'sold') {
         const { venue, netPrice } = exited.offer;
@@ -1188,7 +1197,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       try {
         if (itemListing.status === 'rejected') throw itemListing.reason;
         const snapshot = {
-          ...itemListingMarket(listingMarket, tokenId, traitListings),
+          ...itemMarket,
           ...itemListing.value,
         };
         const now = this.now();
@@ -1562,6 +1571,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     scope: ListingScope,
     exitMarket: ExitMarket,
     held: number,
+    pricedByTrait: boolean,
   ) {
     const exit = task.bidExit;
     if (!exit) return undefined;
@@ -1573,6 +1583,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       position: this.positions.find(
         (position) => position.slug === scope.slug && position.tokenId === scope.tokenId,
       ),
+      pricedByTrait,
       ...exitMarket,
       ownTopBid: this.ownTopBid(task.collection, held),
       bidsFull: this.bidsFull(task.collection, held),

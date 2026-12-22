@@ -17,6 +17,7 @@ export const EXIT_GAS_UNITS = 250_000n;
 /** Why a held item is not sold into the offer this round. */
 export type ExitHoldReason =
   | 'noOffer'
+  | 'pricedByTrait'
   | 'unknownCost'
   | 'dailyLimit'
   | 'pendingTransaction'
@@ -49,17 +50,19 @@ const stopLossFloor = (cost: bigint, maxLossPercent: number) =>
  * (`profit`), or, once the item has been held `afterHours`, when they lose at most
  * `maxLossPercent` of it (`stopLoss`). Never under the listing task's `minPrice`, never more than
  * `maxPerDay` items a UTC day, never above `maxGasGwei`, and never while a transaction of the
- * wallet's is unmined. An item with no buy in the ledger has no known cost, so it is held. It also
- * holds while the wallet's own bid on the collection, live or the one the sale would let it place
- * again, is at or above the proceeds (`ownBidHigher`), which would buy the item back for more than
- * it sold for. A stop loss also waits until the
- * collection's bids can buy no more (`bidsFull`): while they still can, the item is not sold at a
- * loss (`stillBidding`).
+ * wallet's is unmined. A collection bid pays the same for any item, so an item listed at the price
+ * of one of its traits (`pricedByTrait`) is held for a buyer of the trait. An item with no buy in
+ * the ledger has no known cost, so it is held. It also holds while the wallet's own bid on the
+ * collection, live or the one the sale would let it place again, is at or above the proceeds
+ * (`ownBidHigher`), which would buy the item back for more than it sold for. A stop loss also waits
+ * until the collection's bids can buy no more (`bidsFull`): while they still can, the item is not
+ * sold at a loss (`stillBidding`).
  */
 export const decideExit = ({
   exit,
   minPrice,
   position,
+  pricedByTrait,
   offer,
   gasPrice,
   pendingTransaction,
@@ -71,6 +74,7 @@ export const decideExit = ({
   exit: BidExit;
   minPrice: bigint;
   position: Position | undefined;
+  pricedByTrait: boolean;
   offer: ExitOffer | null;
   gasPrice: bigint;
   pendingTransaction: boolean;
@@ -85,6 +89,7 @@ export const decideExit = ({
   now: Date;
 }): ExitDecision => {
   if (!offer) return { type: 'hold', reason: 'noOffer' };
+  if (pricedByTrait) return { type: 'hold', reason: 'pricedByTrait' };
   if (!position) return { type: 'hold', reason: 'unknownCost' };
   if (soldToday >= exit.maxPerDay) return { type: 'hold', reason: 'dailyLimit' };
   if (pendingTransaction) return { type: 'hold', reason: 'pendingTransaction' };
