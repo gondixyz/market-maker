@@ -630,19 +630,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
         continue;
       }
       try {
-        const snapshot = await this.market.snapshot(scopeOf(run.task), this.startedAt);
-        const active = snapshot.ownBids.filter((bid) => bid.active);
-        const withdrawable = cancellableAt(active, this.now());
-        if (withdrawable.length > 0) await this.market.cancelBids(withdrawable);
-        const left = active.filter((bid) => !withdrawable.includes(bid));
+        const left = await this.withdrawActiveBids(run);
         if (left.length > 0) {
-          this.book(run, left);
           failures.push(`${run.task.id}: ${describeNotYetCancellable(left)}`);
           continue;
         }
-        run.commitment = 0n;
-        run.resaleCommitment = 0n;
-        run.orders = [];
         this.update(run, { status: 'halted', reason: 'cancelledAll' });
       } catch (error) {
         failures.push(`${run.task.id}: ${String(error)}`);
@@ -851,14 +843,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
    */
   private async withdrawHaltedBids(run: TaskRun<BidTask>) {
     try {
-      const snapshot = await this.market.snapshot(scopeOf(run.task), this.startedAt);
-      const active = snapshot.ownBids.filter((bid) => bid.active);
-      const withdrawable = cancellableAt(active, this.now());
-      if (withdrawable.length > 0) await this.market.cancelBids(withdrawable);
-      this.book(
-        run,
-        active.filter((bid) => !withdrawable.includes(bid)),
-      );
+      await this.withdrawActiveBids(run);
     } catch {
       return;
     }
@@ -949,6 +934,21 @@ export class Runner extends EventEmitter<RunnerEvents> {
     run.commitment = commitmentOf(bids.filter((bid) => !isResale(bid)));
     run.resaleCommitment = commitmentOf(bids.filter(isResale));
     run.orders = bids.map(bidOrder);
+  }
+
+  /**
+   * Withdraws the task's active bids the marketplace will cancel now, then books and returns the
+   * ones it will not cancel yet (`cancellableFrom`). A failed read or cancel throws and books
+   * nothing.
+   */
+  private async withdrawActiveBids(run: TaskRun<BidTask>) {
+    const snapshot = await this.market.snapshot(scopeOf(run.task), this.startedAt);
+    const active = snapshot.ownBids.filter((bid) => bid.active);
+    const withdrawable = cancellableAt(active, this.now());
+    if (withdrawable.length > 0) await this.market.cancelBids(withdrawable);
+    const left = active.filter((bid) => !withdrawable.includes(bid));
+    this.book(run, left);
+    return left;
   }
 
   /**
