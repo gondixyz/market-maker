@@ -66,12 +66,35 @@ export const itemListingMarket = (
       };
 };
 
+/** A trait's smoothed cheapest competing listing, `null` before its first, and the held items with it. */
+export type TraitReference = { held: bigint[]; referencePrice: bigint | null };
+
+/**
+ * The smoothed price one held item is held up by: the highest of the collection's and those of the
+ * traits it has, as `itemListingMarket` prices it from the highest of their cheapest listings.
+ * Taking the highest rather than the reference of the trait it is priced from now keeps the guard
+ * when a dip in that trait hands the item's price to another trait or to the collection's floor.
+ */
+export const itemReferencePrice = (
+  collectionReference: bigint | null,
+  tokenId: bigint,
+  traitReferences: TraitReference[],
+): bigint | null =>
+  traitReferences
+    .filter((reference) => reference.held.includes(tokenId))
+    .map((reference) => reference.referencePrice)
+    .reduce(
+      (highest, price) =>
+        price !== null && (highest === null || price > highest) ? price : highest,
+      collectionReference,
+    );
+
 /** What an item cost the wallet, and what a sale of it pays away in royalties and fees. */
 export type ItemCost = { cost: bigint; feeBps: bigint };
 
 /** The prices a listing's safeguards hold it above, beside the market's snapshot. */
 export type ListingBounds = {
-  /** The task's smoothed cheapest competing listing, for its `reference`. */
+  /** The item's smoothed cheapest competing listing (`itemReferencePrice`), for the task's `reference`. */
   referencePrice?: bigint | null;
   /** What the item cost, for `aboveCost`; unset when the fills do not say. */
   itemCost?: ItemCost;
