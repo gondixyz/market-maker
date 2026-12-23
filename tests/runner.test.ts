@@ -1946,6 +1946,38 @@ describe('Runner with a resale bid', () => {
     expect(market.exitSales.map((sale) => sale.scope.tokenId)).toEqual([1n]);
   });
 
+  test('sells what a resale offer bought without the minProfit an earlier buy waits for', async () => {
+    const market = marketAtMaxItems();
+    const buyOf = (tokenId: bigint, timestamp: Date) => ({
+      slug: 'pudgypenguins',
+      tokenId,
+      side: 'buy' as const,
+      price: eth('9.41'),
+      timestamp,
+    });
+    const earlier = buyOf(1n, new Date(NOW.getTime() - 60 * 60_000));
+    market.heldTokenIds = [1n];
+    market.tradeHistory = [earlier];
+    const exit = listingTaskJson({
+      id: 'pudgy-all',
+      tokenId: undefined,
+      bidExit: { minProfit: { percent: 5 } },
+    });
+    const runner = resaleRunner(market, [resaleTask(), exit]);
+    await runner.round();
+    expect(market.placed.map((placed) => placed.price)).toEqual([eth('9.41')]);
+    expect(market.exitSales).toEqual([]);
+    market.ownBids[0].executions = 1;
+    market.ownBids[0].active = false;
+    market.market = { ...market.market, held: 2 };
+    market.heldTokenIds = [1n, 2n];
+    market.tradeHistory = [earlier, buyOf(2n, NOW)];
+
+    await runner.round();
+
+    expect(market.exitSales.map((sale) => sale.scope.tokenId)).toEqual([2n]);
+  });
+
   test('keeps one offer per collection', async () => {
     const market = marketAtMaxItems();
 

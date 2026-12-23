@@ -287,6 +287,16 @@ const task = z
         .object({
           afterHours: z.number().nonnegative().default(6),
           maxLossPercent: z.number().nonnegative().max(100).default(1),
+          /**
+           * For the first `hours` an item is held, sell it only when that pays `percent` over what
+           * it cost, the stop loss included. Off when omitted: a sale that pays the cost is enough.
+           */
+          minProfit: z
+            .object({
+              percent: z.number().positive().max(100).default(2),
+              hours: z.number().positive().default(72),
+            })
+            .optional(),
           /** The most sales the task tries this way in a UTC day, failed ones included. */
           maxPerDay: z.number().int().positive().default(2),
           /** No sale while gas costs more than this, in gwei. */
