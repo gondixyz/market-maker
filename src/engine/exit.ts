@@ -1,4 +1,5 @@
 import { basisPoints, BPS, percentOf } from './basisPoints';
+import { lowestOf } from './extremes';
 import type { ExitOffer } from './market';
 import { type ClosedSale, netOf, type Position } from './pnl';
 import { floorToStep, type PriceStep } from './priceStep';
@@ -124,7 +125,7 @@ export type ExitSale = { proceeds: bigint; until: Date };
 export const rebuyCeiling = (sales: ExitSale[], now: Date): bigint | null => {
   const live = sales.filter((sale) => sale.until > now).map((sale) => sale.proceeds);
   if (live.length === 0) return null;
-  return live.reduce((lowest, proceeds) => (proceeds < lowest ? proceeds : lowest)) - 1n;
+  return lowestOf(live) - 1n;
 };
 
 /**
@@ -175,9 +176,7 @@ export const resalePrice = ({
   const proceeds = offer.netPrice - gasPrice * EXIT_GAS_UNITS;
   const profitable = (proceeds * BPS) / (BPS + basisPoints(marginPercent));
   const belowFloor = floorPrice === null ? profitable : floorToStep(floorPrice - 1n, priceStep);
-  const capped = [profitable, belowFloor, maxPrice].reduce((lowest, price) =>
-    price < lowest ? price : lowest,
-  );
+  const capped = lowestOf([profitable, belowFloor, maxPrice]);
   const stepped = floorToStep(capped, priceStep);
   return stepped > 0n ? stepped : null;
 };
