@@ -31,6 +31,7 @@ import type {
   Trait,
   TraitListing,
 } from '../engine/market';
+import { itemKey } from '../engine/pnl';
 import { wethBidStep } from '../engine/priceStep';
 import {
   type ApiOrder,
@@ -133,8 +134,6 @@ type ListingCollection = {
   operator: Address;
   royalties: Royalty[];
 };
-
-const itemKey = ({ slug, tokenId }: ListingScope) => `${slug}#${tokenId}`;
 
 /** A loan offer's id for the engine: its contract and its id there, which hiding it needs. */
 const loanOfferId = (contractAddress: Address, offerId: bigint) => `${contractAddress}:${offerId}`;
