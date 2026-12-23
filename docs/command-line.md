@@ -809,6 +809,15 @@ stays crossed needs a look. An ask equal to the
 bid is not crossed, and without a best bid there is nothing to check against. A crossed floor is
 not a floor move either: `haltOnFloorMovePercent` neither halts on it nor measures from it.
 
+## A collection GONDI has disabled
+
+GONDI can disable actions on a collection, for example when its contract refuses the transfers a
+GONDI sale needs. It then takes no collection or trait bids on it, and an item bought elsewhere
+could not be sold on GONDI. So while a collection's actions are disabled, every bid task on it, on
+GONDI and on OpenSea, withdraws its bids and waits with the reason `actionsDisabled`, and it bids
+again once they are enabled. Listing tasks keep running, so the items the wallet already holds stay
+for sale, with their `openSeaListing` copies on OpenSea.
+
 ## How it decides
 
 Each round, every task reads one snapshot of its market (floor, best competing bid, its own bids,

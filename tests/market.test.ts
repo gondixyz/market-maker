@@ -43,6 +43,7 @@ class StubApi {
   competingOnTrait: ApiOrder[] = [];
   closedPagesRead = 0;
   competingReads: OrdersFilter[] = [];
+  actionsEnabled = true;
   ownReads: OrdersFilter[] = [];
   /** The trait every `traitMarket` call answers: its id on this deployment and its floor. */
   trait = { traitId: 42, floorPrice: 3n as bigint | null };
@@ -66,6 +67,7 @@ class StubApi {
       collectionId: this.collectionId,
       contractAddress: '0x0000000000000000000000000000000000000002',
       seaportConduitKey: `0x${'0'.repeat(64)}`,
+      actionsEnabled: this.actionsEnabled,
       floorPrice: this.floorPrice,
       royalties: this.royalties,
     };
@@ -241,8 +243,9 @@ describe('GondiMarket', () => {
     ]);
   });
 
-  test('reads prices from the price API and the own bids from the main one', async () => {
+  test('reads prices from the price API, and the own bids and the actions from the main one', async () => {
     const api = new StubApi(7, 100n);
+    api.actionsEnabled = false;
     api.active = [bid(2, 1, { status: 'OrderStatus.Active' })];
     api.competing = [bid(3, 1, { price: 50n })];
     const priceApi = new StubApi(1_234, 6n);
@@ -250,6 +253,7 @@ describe('GondiMarket', () => {
 
     const snapshot = await marketOn(api, priceApi).snapshot(scope, new Date());
 
+    expect(snapshot.actionsEnabled).toBe(false);
     expect(snapshot.floorPrice).toBe(6n);
     expect(snapshot.bestCompetingBid).toBe(5n);
     expect(snapshot.ownBids.map((own) => own.id)).toEqual(['2']);

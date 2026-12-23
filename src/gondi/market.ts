@@ -423,6 +423,7 @@ export class GondiMarket implements Market, LoanVenue {
       this.gondi.currencyAllowance({ tokenAddress: WETH, to: SEAPORT }),
     ]);
     return {
+      actionsEnabled: market.actionsEnabled,
       floorPrice: priceBook.floorPrice,
       bestCompetingBid: competing.levels[0] ?? null,
       bestCompetingBidOnGondi: competing.bestOnGondi,

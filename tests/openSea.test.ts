@@ -213,7 +213,11 @@ const marketWith = (
     isApprovedNFTForAll: async () => approved,
   } as unknown as Gondi;
   const gondiApi = {
-    collectionMarket: async () => ({ contractAddress: BAYC, floorPrice: eth('6') }),
+    collectionMarket: async () => ({
+      contractAddress: BAYC,
+      floorPrice: eth('6'),
+      actionsEnabled: false,
+    }),
   } as unknown as GondiApi;
   return {
     market: new OpenSeaMarket(gondi, opensea.api, gondiApi, () => clock.now),
@@ -525,11 +529,12 @@ describe('OpenSeaMarket', () => {
       },
     });
 
-    const { ownBids } = await market.snapshot({
+    const { ownBids, actionsEnabled } = await market.snapshot({
       kind: 'collection',
       slug: 'boredapeyachtclub',
       venue: 'opensea',
     });
+    expect(actionsEnabled).toBe(false);
     await market.cancelBids(ownBids);
 
     const cancel = requests.find((request) => request.url.endsWith('/cancel'));
