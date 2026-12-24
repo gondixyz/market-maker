@@ -9,8 +9,13 @@ import { ceilToStep, type PriceStep } from './priceStep';
  */
 export type MirrorDecision = { place: bigint | null; cancel: MirrorListing[] };
 
+/** What a sale pays in royalties and fees on GONDI and on the mirror venue, in basis points. */
+export type MirrorFees = { gondiBps: bigint; mirrorBps: bigint };
+
 export type DecideMirrorInput = {
   markupPercent: number;
+  /** The fees the mirror price evens out, or `null` for the markup alone. */
+  fees: MirrorFees | null;
   /** The item's GONDI listings, live or not; none when the wallet no longer holds the item. */
   gondiListings: OwnListing[];
   /** The item's listings on the mirror venue. */
@@ -22,9 +27,23 @@ export type DecideMirrorInput = {
   now: Date;
 };
 
-/** `price` raised by `markupPercent`, rounded up onto the venue's grid, so it never undercuts GONDI. */
-export const mirrorPrice = (price: bigint, markupPercent: number, priceStep: PriceStep) =>
-  ceilToStep((price * (BPS + basisPoints(markupPercent)) + BPS - 1n) / BPS, priceStep);
+const divideUp = (dividend: bigint, divisor: bigint) => (dividend + divisor - 1n) / divisor;
+
+/**
+ * `price` raised by `markupPercent`, or, when that is more, to where a sale on the venue pays the
+ * wallet what one at `price` on GONDI does, each net of its own `fees`; rounded up onto the venue's
+ * grid, so it never undercuts GONDI.
+ */
+export const mirrorPrice = (
+  price: bigint,
+  markupPercent: number,
+  fees: MirrorFees | null,
+  priceStep: PriceStep,
+) => {
+  const markedUp = divideUp(price * (BPS + basisPoints(markupPercent)), BPS);
+  const coveringFees = fees ? divideUp(price * (BPS - fees.gondiBps), BPS - fees.mirrorBps) : 0n;
+  return ceilToStep(markedUp > coveringFees ? markedUp : coveringFees, priceStep);
+};
 
 const isCancellable = (mirror: MirrorListing, now: Date) =>
   !mirror.cancellableFrom || mirror.cancellableFrom.getTime() <= now.getTime();
@@ -40,6 +59,7 @@ const isCancellable = (mirror: MirrorListing, now: Date) =>
  */
 export const decideMirror = ({
   markupPercent,
+  fees,
   gondiListings,
   mirrors,
   priceStep,
@@ -48,7 +68,7 @@ export const decideMirror = ({
 }: DecideMirrorInput): MirrorDecision => {
   const live = mirrors.filter((mirror) => mirror.expiration.getTime() > now.getTime());
   const gondi = cheapestListing(gondiListings.filter((listing) => isLive(listing, now)));
-  const price = gondi ? mirrorPrice(gondi.price, markupPercent, priceStep) : null;
+  const price = gondi ? mirrorPrice(gondi.price, markupPercent, fees, priceStep) : null;
   const kept = live.find(
     (mirror) =>
       mirror.price === price && mirror.expiration.getTime() - now.getTime() > refreshMarginMs,

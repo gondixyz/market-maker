@@ -310,7 +310,9 @@ const task = z
         .optional(),
       /**
        * Also list each held item on OpenSea, `markupPercent` above its GONDI listing, so GONDI stays
-       * the cheaper place to buy it. Signed and cancelled off-chain, with the run's OpenSea key; the
+       * the cheaper place to buy it. With `coverFees` the price is higher where OpenSea's required
+       * royalties and fees take more than that over GONDI's, so a sale there never leaves less than
+       * one on GONDI. Signed and cancelled off-chain, with the run's OpenSea key; the
        * OpenSea listing follows the GONDI one and is cancelled once the item is gone. Off when
        * omitted; see `decideMirror`. It lasts `expirationMinutes`, longer than a GONDI listing by
        * default: cancelled off-chain whenever the GONDI price moves, it needs no short life, and a
@@ -319,6 +321,7 @@ const task = z
       openSeaListing: z
         .object({
           markupPercent: z.number().positive().max(100).default(3),
+          coverFees: z.boolean().default(true),
           expirationMinutes: z.number().int().min(15).default(60),
         })
         .optional(),

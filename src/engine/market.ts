@@ -210,6 +210,8 @@ export type MirrorVenue = {
   readonly priceStep: PriceStep;
   /** The wallet's live listings of the collection's items on the venue. */
   mirrorListings(slug: string): Promise<MirrorListing[]>;
+  /** What a sale of the collection's items pays in royalties and fees there, in basis points. */
+  mirrorFeeBps(slug: string): Promise<bigint>;
   placeMirrorListing(listing: {
     scope: ListingScope;
     price: bigint;

@@ -261,9 +261,10 @@ describe('parseTasksFile listings', () => {
     expect(listingTaskOf({ tokenId: undefined }).tokenId).toBeUndefined();
   });
 
-  test('marks an OpenSea listing up 3% for an hour by default', () => {
+  test('marks an OpenSea listing up 3% or its fees for an hour by default', () => {
     expect(listingTaskOf({ tokenId: undefined, openSeaListing: {} }).openSeaListing).toEqual({
       markupPercent: 3,
+      coverFees: true,
       expirationMinutes: 60,
     });
   });

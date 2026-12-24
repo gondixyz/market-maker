@@ -570,13 +570,18 @@ on OpenSea as well, for more buyers, at a price above its GONDI listing, so GOND
 place to buy it:
 
 ```json
-"openSeaListing": { "markupPercent": 3, "expirationMinutes": 60 }
+"openSeaListing": { "markupPercent": 3, "coverFees": true, "expirationMinutes": 60 }
 ```
 
 Each round, after listing on GONDI, the task reads the wallet's OpenSea listings of the collection
 and, for each item, lists it at its cheapest live GONDI listing plus `markupPercent` (default 3,
 up to 100), rounded up to 0.0001 ETH. That is what an OpenSea buyer pays; the wallet receives it
-less the collection's required OpenSea fees. It keeps an OpenSea listing at that price, lists again
+less the collection's required OpenSea fees, which include the royalties a collection enforces
+there. Where those take more than the markup leaves, `coverFees` (on by default) raises the price
+until a sale on OpenSea pays the wallet what one on GONDI does, each net of its own fees: an item
+listed for 2 ETH on GONDI, where a sale pays 0.5%, goes up for 2.175 ETH on OpenSea when that takes
+8.5%. A royalty GONDI requires too is paid on both, so it adds nothing. With `"coverFees": false`
+the price is the markup alone, for a collection that sells on OpenSea only. The task keeps an OpenSea listing at that price, lists again
 before it expires (it lasts its own `expirationMinutes`, default 60 and at least 15, as cancelling
 it costs nothing, so it needs no short life), and when the GONDI price
 moves, lists at the new price and cancels the older one. Once the item sold anywhere, left the

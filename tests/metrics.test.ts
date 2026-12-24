@@ -122,6 +122,27 @@ describe('metricsText', () => {
     expect(lines.some((line) => line.startsWith('market_maker_held_items'))).toBe(false);
   });
 
+  test.each([
+    [true, 1],
+    [false, 0],
+  ])(
+    'reports a collection approved %p as %p before the wallet holds an item',
+    async (approved, value) => {
+      const market = new FakeMarket();
+      market.listingBook.approved = approved;
+      const tasks = [bidTask, listingTaskJson({ id: 'pudgy-all', tokenId: undefined })];
+      const runner = new Runner(market, tasksFileOf(tasks), NOW, () => NOW);
+      const reports: RoundReport[] = [];
+      runner.on('round', (report) => reports.push(report));
+      await runner.round();
+      const lines = linesOf(metricsText(reports[0]));
+
+      expect(lines.filter((line) => line.startsWith('market_maker_listing_approved'))).toEqual([
+        `market_maker_listing_approved{task="pudgy-all",collection="pudgypenguins"} ${value}`,
+      ]);
+    },
+  );
+
   test("reports the book beside the wallet's live bid", async () => {
     const lines = linesOf(metricsText(await reportOf([bidTask])));
 

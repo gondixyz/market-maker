@@ -12,7 +12,7 @@ import {
 } from 'viem';
 import { mainnet } from 'viem/chains';
 
-import { percentOf } from '../engine/basisPoints';
+import { basisPoints, percentOf } from '../engine/basisPoints';
 import { withGasHeadroom } from '../engine/gas';
 import type {
   BidScope,
@@ -596,6 +596,14 @@ export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
       .map((listing) => toMirrorListing(listing, contract))
       .filter((listing) => listing !== null);
     return [...listed, ...this.unlistedMirrors.stillUnlisted(slug, listed, this.now())];
+  }
+
+  /** The collection's required fees, which `placeMirrorListing` pays out of the price. */
+  async mirrorFeeBps(slug: string) {
+    const { fees } = await this.terms(slug);
+    return fees
+      .filter((fee) => fee.required)
+      .reduce((total, { fee }) => total + basisPoints(fee), 0n);
   }
 
   /**
