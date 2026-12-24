@@ -4,10 +4,10 @@ import { z } from 'zod';
 import { VENUES } from './market';
 
 /**
- * The most tasks one file runs: room for a GONDI bid, an OpenSea bid and a listing on each of 30
+ * The most tasks one file runs: room for a GONDI bid, an OpenSea bid and a listing on each of 32
  * collections.
  */
-export const MAX_TASKS = 90;
+export const MAX_TASKS = 96;
 
 /** The most offers one bid task's `ladder` keeps live. */
 export const MAX_LADDER_OFFERS = 10;
