@@ -1,4 +1,4 @@
-import { basisPoints, BPS, percentOf } from './basisPoints';
+import { aboveBy, belowBy, percentOf } from './basisPoints';
 import { lowestOf } from './extremes';
 import type { BidSnapshot } from './market';
 import {
@@ -10,7 +10,6 @@ import {
   stepsAbove,
   stepsBelow,
 } from './priceStep';
-import { belowBy } from './reference';
 import type { BidTask, PricingRule } from './task';
 
 /**
@@ -18,8 +17,7 @@ import type { BidTask, PricingRule } from './task';
  * below that share, and at least one step above the bid so a small share still outbids it.
  */
 const outbidByPercent = (bestCompetingBid: bigint, percent: number, priceStep: PriceStep) => {
-  const raised = (bestCompetingBid * (BPS + basisPoints(percent)) + BPS - 1n) / BPS;
-  const stepped = ceilToStep(raised, priceStep);
+  const stepped = ceilToStep(aboveBy(bestCompetingBid, percent), priceStep);
   const nextStep = stepAbove(bestCompetingBid, priceStep);
   return stepped > nextStep ? stepped : nextStep;
 };

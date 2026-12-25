@@ -1,4 +1,4 @@
-import { basisPoints, BPS } from './basisPoints';
+import { aboveBy, BPS, divideUp } from './basisPoints';
 import { cheapestListing, isLive } from './listing';
 import type { MirrorListing, OwnListing } from './market';
 import { ceilToStep, type PriceStep } from './priceStep';
@@ -27,8 +27,6 @@ export type DecideMirrorInput = {
   now: Date;
 };
 
-const divideUp = (dividend: bigint, divisor: bigint) => (dividend + divisor - 1n) / divisor;
-
 /**
  * `price` raised by `markupPercent`, or, when that is more, to where a sale on the venue pays the
  * wallet what one at `price` on GONDI does, each net of its own `fees`; rounded up onto the venue's
@@ -40,7 +38,7 @@ export const mirrorPrice = (
   fees: MirrorFees | null,
   priceStep: PriceStep,
 ) => {
-  const markedUp = divideUp(price * (BPS + basisPoints(markupPercent)), BPS);
+  const markedUp = aboveBy(price, markupPercent);
   const coveringFees = fees ? divideUp(price * (BPS - fees.gondiBps), BPS - fees.mirrorBps) : 0n;
   return ceilToStep(markedUp > coveringFees ? markedUp : coveringFees, priceStep);
 };

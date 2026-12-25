@@ -1,9 +1,8 @@
-import { basisPoints, BPS, percentOf } from './basisPoints';
+import { aboveBy, basisPoints, belowBy, BPS, percentOf } from './basisPoints';
 import { lowestOf } from './extremes';
 import type { ExitOffer } from './market';
 import { type ClosedSale, netOf, type Position } from './pnl';
 import { floorToStep, type PriceStep } from './priceStep';
-import { belowBy } from './reference';
 import type { BidExit, RebuyAfterSale } from './task';
 
 const HOUR_MS = 60 * 60_000;
@@ -70,10 +69,6 @@ export type ExitDecision =
 const stopLossFloor = (cost: bigint, maxLossPercent: number) =>
   cost - percentOf(cost, maxLossPercent);
 
-/** The least that is `cost` plus `percent` of it, rounded up to the wei. */
-const profitFloor = (cost: bigint, percent: number) =>
-  (cost * (BPS + basisPoints(percent)) + BPS - 1n) / BPS;
-
 /** Whether gas is above the `maxGasGwei` a `bidExit` sells at. */
 const isGasTooHigh = (gasPrice: bigint, maxGasGwei: number) =>
   gasPrice > BigInt(Math.round(maxGasGwei * 1e9));
@@ -135,7 +130,7 @@ export const decideExit = ({
   const heldMs = now.getTime() - position.boughtAt.getTime();
   const profitWanted =
     exit.minProfit && !boughtToResell && heldMs < exit.minProfit.hours * HOUR_MS
-      ? profitFloor(position.cost, exit.minProfit.percent)
+      ? aboveBy(position.cost, exit.minProfit.percent)
       : position.cost;
   if (proceeds >= profitWanted) {
     return { type: 'sell', offer, proceeds, minProceeds: atLeast(profitWanted), reason: 'profit' };
