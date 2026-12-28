@@ -349,7 +349,12 @@ describe('pnlOf', () => {
     const ledger = ledgerOf([...fills, buy('2030-01-09T00:00:00Z', '9', 2n)], LIMITS.since);
 
     expect(pnlOf(ledger, TERMS)).toEqual([
-      { slug: 'pudgypenguins', realized: eth('1.5'), unrealized: eth('0.5') },
+      {
+        slug: 'pudgypenguins',
+        realized: eth('1.5'),
+        unrealized: eth('0.5'),
+        averageCost: eth('9'),
+      },
     ]);
   });
 
@@ -357,7 +362,7 @@ describe('pnlOf', () => {
     const ledger = ledgerOf([buy('2030-01-09T00:00:00Z', '14')], LIMITS.since);
 
     expect(pnlOf(ledger, TERMS, new Map([['pudgypenguins#1', eth('20')]]))).toEqual([
-      { slug: 'pudgypenguins', realized: 0n, unrealized: eth('5') },
+      { slug: 'pudgypenguins', realized: 0n, unrealized: eth('5'), averageCost: eth('14') },
     ]);
   });
 
@@ -366,8 +371,29 @@ describe('pnlOf', () => {
     const terms = new Map([['pudgypenguins', { floorPrice: null, feeBps: 500n }]]);
 
     expect(pnlOf(ledger, terms)).toEqual([
-      { slug: 'pudgypenguins', realized: 0n, unrealized: null },
+      { slug: 'pudgypenguins', realized: 0n, unrealized: null, averageCost: eth('9') },
     ]);
+  });
+});
+
+describe("pnlOf's average cost", () => {
+  test('averages only the items still held', () => {
+    const fills = [
+      buy('2030-01-02T00:00:00Z', '4'),
+      sell('2030-01-03T00:00:00Z', '10'),
+      buy('2030-01-04T00:00:00Z', '8', 2n),
+      buy('2030-01-05T00:00:00Z', '9', 3n),
+    ];
+
+    expect(pnlOf(ledgerOf(fills, LIMITS.since), TERMS)).toMatchObject([
+      { averageCost: eth('8.5') },
+    ]);
+  });
+
+  test('is unknown once every item is sold', () => {
+    const fills = [buy('2030-01-02T00:00:00Z', '8'), sell('2030-01-03T00:00:00Z', '10')];
+
+    expect(pnlOf(ledgerOf(fills, LIMITS.since), TERMS)).toMatchObject([{ averageCost: null }]);
   });
 });
 

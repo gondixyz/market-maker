@@ -260,6 +260,7 @@ describe('metricsText', () => {
     expect(lines).toContain('market_maker_eth_usd 2000');
     expect(lines).toContain('market_maker_realized_pnl_usd{collection="pudgypenguins"} 2900');
     expect(lines).toContain('market_maker_unrealized_pnl_usd{collection="pudgypenguins"} -3100');
+    expect(lines).toContain('market_maker_average_cost_eth{collection="pudgypenguins"} 11');
   });
 
   test('tells new counterparties from returning ones across collections and sides', async () => {
