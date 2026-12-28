@@ -27,10 +27,12 @@ export const eth = (amount: string) => parseEther(amount);
 
 export const snapshotOf = (overrides: Partial<BidSnapshot> = {}): BidSnapshot => ({
   floorPrice: eth('10'),
+  collectionFloorPrice: eth('10'),
   bestCompetingBid: eth('8'),
   priceStep: flatPriceStep(eth('0.01')),
   ownBids: [],
   held: 0,
+  heldInCollection: 0,
   balance: eth('100'),
   allowance: eth('100'),
   ...overrides,
@@ -120,6 +122,8 @@ export class FakeMarket implements Market {
   ownBids: OwnBid[] = [];
   placed: { scope: BidScope; price: bigint; quantity: number; expiration: Date }[] = [];
   snapshotScopes: BidScope[] = [];
+  /** The `collectionFloorPrice` of the collections named here; the others have `market`'s. */
+  collectionFloors: Record<string, bigint> = {};
   cancelled: string[] = [];
   listingBook: ListingMarket = {
     lowestCompetingAsk: eth('10'),
@@ -274,7 +278,11 @@ export class FakeMarket implements Market {
     const ownBids = this.ownBids.filter(
       (bid) => (this.targetOfBid.get(bid.id) ?? targetOf(scope)) === targetOf(scope),
     );
-    return { ...this.market, ownBids: ownBids.map((bid) => ({ ...bid })) };
+    return {
+      ...this.market,
+      collectionFloorPrice: this.collectionFloors[scope.slug] ?? this.market.collectionFloorPrice,
+      ownBids: ownBids.map((bid) => ({ ...bid })),
+    };
   }
 
   async placeBid(bid: { scope: BidScope; price: bigint; quantity: number; expiration: Date }) {

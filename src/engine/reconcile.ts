@@ -112,9 +112,16 @@ export const cancellableAt = (bids: OwnBid[], now: Date) =>
 const keepsBiddingAfterFills = (task: BidTask) =>
   task.maxItems !== undefined || task.maxHeldValue !== undefined;
 
+/** How many more items a trait bid's `maxCollectionItems` leaves room for; `Infinity` without one. */
+const collectionRoom = (task: BidTask, snapshot: BidSnapshot) =>
+  task.kind === 'traitBid' && task.maxCollectionItems !== undefined
+    ? task.maxCollectionItems - snapshot.heldInCollection
+    : Infinity;
+
 /**
  * How many items the task's bid should buy now, before `maxHeldValue`: what is left of `quantity`
- * after its fills, or, when fills do not halt it, `quantity`, at most what `maxItems` still allows.
+ * after its fills, or, when fills do not halt it, `quantity`, at most what `maxItems` and a trait
+ * bid's `maxCollectionItems` still allow.
  */
 const wantedQuantity = (task: BidTask, snapshot: BidSnapshot) => {
   if (!keepsBiddingAfterFills(task)) {
@@ -122,7 +129,7 @@ const wantedQuantity = (task: BidTask, snapshot: BidSnapshot) => {
   }
   return task.maxItems === undefined
     ? task.quantity
-    : Math.min(task.quantity, task.maxItems - snapshot.held);
+    : Math.min(task.quantity, task.maxItems - snapshot.held, collectionRoom(task, snapshot));
 };
 
 /**
@@ -200,7 +207,11 @@ const wallDecision = (
 ): Decision | null => {
   const wallItems = task.ladder?.wallItems;
   if (wallItems === undefined || task.maxItems === undefined) return null;
-  const wanted = Math.min(task.quantity, task.maxItems + wallItems - snapshot.held);
+  const wanted = Math.min(
+    task.quantity,
+    task.maxItems + wallItems - snapshot.held,
+    collectionRoom(task, snapshot),
+  );
   const prices = ladderPrices(task, snapshot, referencePrice).slice(1);
   const price = prices.at(0);
   if (wanted <= 0 || price === undefined) return null;

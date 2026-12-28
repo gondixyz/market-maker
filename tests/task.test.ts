@@ -52,6 +52,14 @@ describe('parseTasksFile', () => {
       { kind: 'traitBid', trait: { type: 'Background', value: '' } },
     ],
     [
+      'a trait bid with maxCollectionItems alone',
+      {
+        kind: 'traitBid',
+        trait: { type: 'Background', value: 'Blue' },
+        maxCollectionItems: 3,
+      },
+    ],
+    [
       'a trait bid on OpenSea',
       {
         kind: 'traitBid',

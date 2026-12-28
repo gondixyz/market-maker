@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 
+import { belowBy } from './basisPoints';
 import { decideExit, type ExitSale, rebuyCeiling, resalePrice, saleCooldowns } from './exit';
 import { highestOf } from './extremes';
 import {
@@ -246,6 +247,16 @@ const LOSS_READ_GRACE_MS = 2 * 60_000;
 /** How far before the latest fill read each round re-reads, for sales the API indexes late. */
 const FILL_REREAD_MS = 60 * 60_000;
 const HOUR_MS = 60 * 60_000;
+/**
+ * How many collections' trait bids a round advances: each takes four API reads, so a file with ten
+ * on each of many collections would otherwise stretch every round and spend the API's request budget.
+ */
+const TRAIT_COLLECTIONS_PER_ROUND = 4;
+/**
+ * How far a collection's floor falls from its trait bids' last turn before they stop
+ * waiting for the next one: a bid just under the old floor could otherwise pay more than the new one.
+ */
+const URGENT_FLOOR_DROP_PERCENT = 1;
 /** How far either side of a loss window's start `readWindowFloors` also samples the floor. */
 const WINDOW_FLOOR_SAMPLE_MS = HOUR_MS;
 /** The most floor samples a `reference` is seeded from: one market read of a few dozen. */
@@ -403,6 +414,7 @@ const describeNotYetCancellable = (bids: OwnBid[]) => {
   return `bids ${ids} cannot be cancelled before ${new Date(from).toISOString()}`;
 };
 
+const isTraitRun = (run: TaskRun) => run.task.kind === 'traitBid';
 const isBidRun = (run: TaskRun): run is TaskRun<BidTask> => run.task.kind !== 'listing';
 const isListingRun = (run: TaskRun): run is TaskRun<ListingTask> => run.task.kind === 'listing';
 
@@ -410,7 +422,11 @@ const isListingRun = (run: TaskRun): run is TaskRun<ListingTask> => run.task.kin
  * Runs every task of a tasks file against a market, one round at a time: each round snapshots
  * every task that is not halted, in order (a disabled task starts halted and never runs), and carries out its `reconcile` decision. Tasks run one
  * after another rather than concurrently, so the exposure each one sees already counts the bids the
- * earlier ones placed this round.
+ * earlier ones placed this round. The trait bids of one collection are the exception: they count
+ * against the exposure limit as the largest of them, never as their sum, so they run at once, where
+ * the first of them sits in the file. With trait bids on more than `TRAIT_COLLECTIONS_PER_ROUND`
+ * collections, the collections take turns, that many a round (`dueTraitCollections`), and one whose
+ * floor fell does not wait for its turn (`floorFell`).
  *
  * With `wrapEth`, each round, once the loss is measured and before any task advances, wraps ETH
  * into WETH when the bids are short of it (`topUpWeth`).
@@ -523,6 +539,14 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * bought.
    */
   private readonly resaleHeldAt = new Map<string, { taskId: string; held: number; since: Date }>();
+  /** The collection whose trait bids had the last turn (see `dueTraitCollections`). */
+  private lastTraitTurn: string | undefined;
+  /** When each collection's trait bids last had a turn, by slug, and the seconds since the turn before. */
+  private readonly traitTurns = new Map<string, { at: Date; gapSeconds: number }>();
+  /** Each collection's floor as a GONDI bid on it last read it, by slug. */
+  private readonly lastFloors = new Map<string, bigint>();
+  /** `lastFloors` as it was at the last turn of each collection's trait bids. */
+  private readonly traitTurnFloors = new Map<string, bigint>();
 
   constructor(
     private readonly market: Market,
@@ -591,10 +615,16 @@ export class Runner extends EventEmitter<RunnerEvents> {
     for (const run of this.runs) {
       if (isBidRun(run) && !run.task.enabled) await this.countLeftBids(run);
     }
+    const dueTraits = this.dueTraitCollections(loss);
+    const traitCollections = new Set<string>();
     for (const run of this.runs) {
-      if (run.state.status !== 'halted') await this.advance(run, loss);
-      else if (isBidRun(run) && run.task.enabled && run.orders.length > 0) {
-        await this.withdrawHaltedBids(run);
+      const { collection } = run.task;
+      if (!isTraitRun(run)) await this.advanceOrWithdraw(run, loss);
+      else if (!traitCollections.has(collection)) {
+        traitCollections.add(collection);
+        if (dueTraits.has(collection) || this.floorFell(collection)) {
+          await this.advanceTraits(collection, loss);
+        }
       }
     }
     const topOfBook = await this.readTopOfBook();
@@ -611,6 +641,76 @@ export class Runner extends EventEmitter<RunnerEvents> {
       tasks: this.runs.map((run) => ({ ...run })),
       topOfBook,
     });
+  }
+
+  /** Advances the task, or withdraws what a halt left up. */
+  private async advanceOrWithdraw(run: TaskRun, loss: LossReport | undefined) {
+    if (run.state.status !== 'halted') await this.advance(run, loss);
+    else if (isBidRun(run) && run.task.enabled && run.orders.length > 0) {
+      await this.withdrawHaltedBids(run);
+    }
+  }
+
+  private traitRunsOf(slug: string) {
+    return this.runs.filter((run) => isTraitRun(run) && run.task.collection === slug);
+  }
+
+  /**
+   * The collections whose trait bids advance this round: the next `TRAIT_COLLECTIONS_PER_ROUND` in
+   * file order after the last turn, and any with a bid up that must not wait for its turn, as its
+   * collection's loss is at a cap or a recent sale's cooldown now holds bids under its price.
+   */
+  private dueTraitCollections(loss: LossReport | undefined) {
+    const slugs = [...new Set(this.runs.filter(isTraitRun).map((run) => run.task.collection))];
+    const next = this.lastTraitTurn === undefined ? 0 : slugs.indexOf(this.lastTraitTurn) + 1;
+    const turn = [...slugs.slice(next), ...slugs.slice(0, next)].slice(
+      0,
+      TRAIT_COLLECTIONS_PER_ROUND,
+    );
+    this.lastTraitTurn = turn.at(-1);
+    const urgent = slugs.filter((slug) => {
+      const orders = this.traitRunsOf(slug).flatMap((run) => run.orders);
+      const ceiling = this.rebuyCeilingOf(slug);
+      return (
+        (orders.length > 0 && lossLimitReached(loss, slug)) ||
+        (ceiling !== null && orders.some((order) => order.price > ceiling))
+      );
+    });
+    return new Set([...turn, ...urgent]);
+  }
+
+  /** Gives the collection's trait bids their turn, all at once. */
+  private async advanceTraits(slug: string, loss: LossReport | undefined) {
+    const at = this.now();
+    const previous = this.traitTurns.get(slug)?.at ?? at;
+    this.traitTurns.set(slug, { at, gapSeconds: (at.getTime() - previous.getTime()) / 1_000 });
+    await Promise.all(this.traitRunsOf(slug).map((run) => this.advanceOrWithdraw(run, loss)));
+    const floor = this.lastFloors.get(slug);
+    if (floor !== undefined) this.traitTurnFloors.set(slug, floor);
+  }
+
+  /**
+   * Whether the collection's floor fell `URGENT_FLOOR_DROP_PERCENT` since its trait bids' last turn.
+   * Between turns only the collection's own bid reads the floor, so without one this is never true.
+   */
+  private floorFell(slug: string) {
+    const floor = this.lastFloors.get(slug);
+    const turnFloor = this.traitTurnFloors.get(slug);
+    return (
+      floor !== undefined &&
+      turnFloor !== undefined &&
+      floor <= belowBy(turnFloor, URGENT_FLOOR_DROP_PERCENT)
+    );
+  }
+
+  /**
+   * The seconds until the task is next looked at, which its bids' refresh margin must outlast: the
+   * poll interval, or for a trait bid the time its collection's last turn took to come round.
+   */
+  private pollSecondsOf(task: BidTask) {
+    const gapSeconds =
+      task.kind === 'traitBid' ? this.traitTurns.get(task.collection)?.gapSeconds ?? 0 : 0;
+    return Math.max(this.file.pollSeconds, gapSeconds);
   }
 
   /**
@@ -635,38 +735,42 @@ export class Runner extends EventEmitter<RunnerEvents> {
   /**
    * The kill switch: stops the loop, waits out a round under way so it cannot place a bid after
    * the withdrawal, then withdraws every task's active bids and halts every task. Each task is
-   * withdrawn on its own, so one that fails leaves the others' withdrawal intact; the failed ones
-   * are named in the error thrown at the end and keep their state. A bid the marketplace will not
-   * cancel yet (`cancellableFrom`) fails its task the same way, after the task's other bids are
-   * withdrawn, with when to retry. Listings stay live until they expire: cancelling one costs a
-   * transaction.
+   * withdrawn on its own, so one that fails leaves the others' withdrawal intact, and the trait bids
+   * of one collection at once, so a file of many still stops quickly; the failed ones are named in
+   * the error thrown at the end and keep their state. A bid the marketplace will not cancel yet
+   * (`cancellableFrom`) fails its task the same way, after the task's other bids are withdrawn, with
+   * when to retry. Listings stay live until they expire: cancelling one costs a transaction.
    */
   async cancelAll() {
     await this.stop();
     const failures: string[] = [];
+    const traitCollections = new Set<string>();
     for (const run of this.runs) {
-      if (!isBidRun(run)) {
-        try {
-          if (isListingRun(run)) await this.hideLoanOffers(run.task);
-        } catch (error) {
-          failures.push(`${run.task.id}: ${String(error)}`);
-        }
-        this.update(run, { status: 'halted', reason: 'cancelledAll' });
-        continue;
-      }
-      try {
-        const left = await this.withdrawActiveBids(run);
-        if (left.length > 0) {
-          failures.push(`${run.task.id}: ${describeNotYetCancellable(left)}`);
-          continue;
-        }
-        this.update(run, { status: 'halted', reason: 'cancelledAll' });
-      } catch (error) {
-        failures.push(`${run.task.id}: ${String(error)}`);
+      const { collection } = run.task;
+      if (!isTraitRun(run)) failures.push(...(await this.cancelRun(run)));
+      else if (!traitCollections.has(collection)) {
+        traitCollections.add(collection);
+        const traitRuns = this.traitRunsOf(collection);
+        failures.push(...(await Promise.all(traitRuns.map((each) => this.cancelRun(each)))).flat());
       }
     }
     if (failures.length > 0) {
       throw new Error(`could not withdraw the bids of ${failures.join('; ')}`);
+    }
+  }
+
+  /** Withdraws one task for `cancelAll` and halts it, and returns why it could not, if it could not. */
+  private async cancelRun(run: TaskRun): Promise<string[]> {
+    try {
+      if (isBidRun(run)) {
+        const left = await this.withdrawActiveBids(run);
+        if (left.length > 0) return [`${run.task.id}: ${describeNotYetCancellable(left)}`];
+      } else if (isListingRun(run)) await this.hideLoanOffers(run.task);
+      this.update(run, { status: 'halted', reason: 'cancelledAll' });
+      return [];
+    } catch (error) {
+      if (!isBidRun(run)) this.update(run, { status: 'halted', reason: 'cancelledAll' });
+      return [`${run.task.id}: ${String(error)}`];
     }
   }
 
@@ -923,6 +1027,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (!isCrossed(snapshot.floorPrice, snapshot.bestCompetingBid)) {
       run.referenceFloor ??= snapshot.floorPrice;
     }
+    if (run.task.venue === 'gondi' && snapshot.collectionFloorPrice !== null) {
+      this.lastFloors.set(run.task.collection, snapshot.collectionFloorPrice);
+    }
     run.floorPrice = snapshot.floorPrice;
     run.held = snapshot.held;
     run.bestCompetingBid = snapshot.bestCompetingBid;
@@ -937,7 +1044,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       task: run.task,
       snapshot,
       now: this.now(),
-      pollSeconds: this.file.pollSeconds,
+      pollSeconds: this.pollSecondsOf(run.task),
       referenceFloor: run.referenceFloor,
       exposureAvailable: this.file.exposureLimit - this.committedByOthers(run),
       lossLimitReached: lossLimitReached(loss, run.task.collection),

@@ -45,6 +45,19 @@ describe('reconcile', () => {
     });
   });
 
+  test.each([
+    ['bids while the collection has room', 2, { type: 'bid' }],
+    ['waits once the collection is full', 3, { type: 'wait', reason: 'maxItemsHeld' }],
+  ])('a trait bid with maxCollectionItems %s', (_name, heldInCollection, decision) => {
+    const task = taskOf({
+      kind: 'traitBid',
+      trait: { type: 'Eyes', value: 'Zombie' },
+      maxItems: 1,
+      maxCollectionItems: 3,
+    });
+    expect(decide({ task, snapshot: snapshotOf({ heldInCollection }) })).toMatchObject(decision);
+  });
+
   test('keeps a bid already at the target and far from expiry', () => {
     const bid = bidOf();
     expect(decide({ snapshot: snapshotOf({ ownBids: [bid] }) })).toEqual({

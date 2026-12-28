@@ -346,6 +346,22 @@ describe('GondiMarket trait bids', () => {
     expect(api.heldReads).toEqual([{ slug: 'pudgypenguins', owner: gondi.account.address }]);
   });
 
+  test("snapshots of a collection's traits taken at once share its reads", async () => {
+    const api = new StubApi(7, 100n);
+    const market = marketOn(api, undefined, 3n);
+    const red = { ...traitScope, trait: { type: 'Background', value: 'Red' } };
+
+    const snapshots = await Promise.all([
+      market.snapshot(traitScope, new Date()),
+      market.snapshot(red, new Date()),
+    ]);
+    await market.snapshot(red, new Date());
+
+    expect(snapshots.map((snapshot) => snapshot.heldInCollection)).toEqual([3, 3]);
+    expect(api.competingReads.filter((filter) => filter.collections)).toHaveLength(2);
+    expect(api.heldReads).toHaveLength(2);
+  });
+
   test.each([
     ['a collection bid above every bid on the trait', [5n, 4n], [6n], [6n, 5n, 4n]],
     ['bids on the trait above the collection bids', [9n, 8n], [7n], [9n, 8n, 7n]],

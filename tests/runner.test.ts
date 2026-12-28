@@ -278,6 +278,101 @@ describe('Runner', () => {
     ]);
   });
 
+  describe('with trait bids on six collections', () => {
+    const slugs = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const zombie = { type: 'Eyes', value: 'Zombie' };
+    const traitTasks = slugs.map((collection) =>
+      task(`${collection}-zombie`, {
+        kind: 'traitBid',
+        collection,
+        trait: zombie,
+        expirationMinutes: 60,
+      }),
+    );
+    const turnsOf = (market: FakeMarket) =>
+      market.snapshotScopes
+        .splice(0)
+        .filter((scope) => scope.kind === 'trait')
+        .map((scope) => scope.slug);
+
+    test('advances four collections a round, in turns, and every collection bid', async () => {
+      const market = new FakeMarket();
+      const runner = runnerFor(market, [task('punks'), ...traitTasks]);
+      const rounds: string[][] = [];
+
+      for (let round = 0; round < 3; round += 1) {
+        await runner.round();
+        rounds.push(turnsOf(market));
+      }
+
+      expect(rounds.map((round) => round.toSorted())).toEqual([
+        ['a', 'b', 'c', 'd'],
+        ['a', 'b', 'e', 'f'],
+        ['c', 'd', 'e', 'f'],
+      ]);
+      expect(runner.states().get('punks')).toMatchObject({ status: 'bidding' });
+    });
+
+    test('refreshes a bid that would lapse before its next turn', async () => {
+      const market = new FakeMarket();
+      let now = NOW;
+      const runner = new Runner(market, tasksFileOf(traitTasks), NOW, () => now);
+      const placedOn = (slug: string) =>
+        market.placed.filter((bid) => bid.scope.slug === slug).length;
+      await runner.round();
+      now = new Date(NOW.getTime() + 25 * 60_000);
+      await runner.round();
+      expect(placedOn('a')).toBe(2);
+    });
+
+    test.each([
+      ['fell 1%', '9.9', ['a', 'c', 'd', 'e', 'f']],
+      ['fell less than 1%', '9.95', ['c', 'd', 'e', 'f']],
+    ])(
+      'advances in the same round the collections due, for a floor that %s',
+      async (_case, floor, expected) => {
+        const market = new FakeMarket();
+        const collectionTasks = slugs.map((collection) => task(collection, { collection }));
+        const runner = runnerFor(market, [...collectionTasks, ...traitTasks]);
+        await runner.round();
+        await runner.round();
+        market.collectionFloors.a = eth(floor);
+        turnsOf(market);
+
+        await runner.round();
+
+        expect(turnsOf(market).toSorted()).toEqual(expected);
+      },
+    );
+
+    test('withdraws at a loss cap the trait bids whose turn it is not', async () => {
+      const market = new FakeMarket();
+      const runner = runnerFor(market, traitTasks, LOSS_LIMITS);
+      await runner.round();
+      await runner.round();
+      market.tradeHistory = [underwaterBuy(NOW)];
+
+      await runner.round();
+
+      expect(market.ownBids).toEqual([]);
+      expect(runner.states().get('a-zombie')).toEqual({ status: 'waiting', reason: 'lossLimit' });
+    });
+
+    test('withdraws them all on cancelAll', async () => {
+      const market = new FakeMarket();
+      const runner = runnerFor(market, traitTasks);
+      await runner.round();
+      await runner.round();
+
+      await runner.cancelAll();
+
+      expect(market.ownBids).toEqual([]);
+      expect([...runner.states().values()]).toEqual(
+        slugs.map(() => ({ status: 'halted', reason: 'cancelledAll' })),
+      );
+    });
+  });
+
   test('counts an offer a wait leaves up against the exposure limit of the other tasks', async () => {
     const gondi = new FakeMarket();
     const openSea = new FakeMarket();
