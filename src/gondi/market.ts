@@ -631,8 +631,8 @@ export class GondiMarket implements Market, LoanVenue {
   /**
    * The best live WETH collection bid and the cheapest live listing on GONDI's own book, the
    * wallet's included, read from the API the bot trades on. Orders indexed from other marketplaces
-   * are left out, and so are orders past their expiration, which the API can still report active,
-   * so a side reads one page and takes its best live order.
+   * are left out, and so are listings reserved for one wallet and orders past their expiration,
+   * which the API can still report active, so a side reads one page and takes its best live order.
    */
   async topOfBook(slug: string): Promise<TopOfBook> {
     const collectionId = await this.collectionId(slug);
@@ -651,6 +651,7 @@ export class GondiMarket implements Market, LoanVenue {
         side: 'ASK',
         collections: [collectionId],
         orderTypes: ['SINGLE_NFT'],
+        taker: zeroAddress,
         currencies: [zeroAddress, WETH],
         sortBy: [{ field: 'PRICE', order: 'ASC' }],
       }),
@@ -864,12 +865,17 @@ export class GondiMarket implements Market, LoanVenue {
       : this.priceApi.collectionMarket({ slug, currencies: [zeroAddress, WETH] });
   }
 
+  /**
+   * The cheapest listing of another wallet's that any buyer can take. One reserved for a single
+   * wallet is left out, as GONDI's floor does: nobody else can buy at its price.
+   */
   private async lowestCompetingAsk(collectionId: number) {
     const { orders } = await this.priceApi.orders({
       side: 'ASK',
       collections: [collectionId],
       orderTypes: ['SINGLE_NFT'],
       excludeMakers: [this.account],
+      taker: zeroAddress,
       currencies: [zeroAddress, WETH],
       sortBy: [{ field: 'PRICE', order: 'ASC' }],
       limit: 1,
