@@ -253,7 +253,8 @@ const task = z
       /**
        * Never bid above this share of the collection's floor, and do not bid without one: for a
        * trait that sells at the collection's price, whose own cheapest listing can sit well above
-       * what the item would sell for. Off when omitted.
+       * what the item would sell for. A `reference` then averages the collection's floor too, and
+       * holds the bid under the lower average. Off when omitted.
        */
       maxCollectionFloorPercent: z.number().positive().max(100).optional(),
     }),

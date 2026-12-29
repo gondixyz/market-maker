@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 
 import { belowBy } from './basisPoints';
 import { decideExit, type ExitSale, rebuyCeiling, resalePrice, saleCooldowns } from './exit';
-import { highestOf } from './extremes';
+import { highestOf, lowestOf } from './extremes';
 import {
   decideInventoryItem,
   decideListing,
@@ -522,9 +522,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
   /**
    * Each task's smoothed prices for its `reference`, by task id and trait: the collection's is
    * seeded from the market's floor history the first time and a trait's starts at its first price,
-   * then every price a round reads moves them. In memory only, so a restart starts them again.
+   * then every price a round reads moves them. A collection's trait bids share one more, of the
+   * collection's floor (`bidReferenceOf`). In memory only, so a restart starts them again.
    */
   private readonly references = new Map<string, ReferencePrice>();
+  /** The `seedReference` reads in flight, by reference key: trait bids that share one run at once. */
+  private readonly referenceSeeds = new Map<string, Promise<ReferencePrice | undefined>>();
   /**
    * Each collection's `ExitOfferRead` this round, by slug, so a `resaleBid` and the `bidExit` that
    * sells what it buys read the offer once between them; emptied at the start of every round.
@@ -1033,8 +1036,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     run.floorPrice = snapshot.floorPrice;
     run.held = snapshot.held;
     run.bestCompetingBid = snapshot.bestCompetingBid;
-    const crossed = isCrossed(snapshot.floorPrice, snapshot.bestCompetingBid);
-    const referencePrice = await this.referenceOf(run.task, crossed ? null : snapshot.floorPrice);
+    const referencePrice = await this.bidReferenceOf(run.task, snapshot);
     const ceiling = this.rebuyCeilingOf(run.task.collection);
     run.targetPrice =
       offerPrices(rebuyCapped(run.task, ceiling), snapshot, referencePrice).at(0) ?? null;
@@ -1396,15 +1398,59 @@ export class Runner extends EventEmitter<RunnerEvents> {
   ): Promise<bigint | null> {
     if (!task.reference) return null;
     const { halfLifeHours } = task.reference;
-    const now = this.now();
     const key = JSON.stringify([task.id, trait?.type, trait?.value]);
+    return this.smoothedPrice(key, sample, halfLifeHours, trait ? undefined : task.collection);
+  }
+
+  /**
+   * The reference at `key` after `sample`, kept in `references`. The first time it is seeded from
+   * the floor history of the collection `seedSlug`, or starts at `sample` without one.
+   */
+  private async smoothedPrice(
+    key: string,
+    sample: bigint | null,
+    halfLifeHours: number,
+    seedSlug: string | undefined,
+  ): Promise<bigint | null> {
+    const now = this.now();
     let reference = this.references.get(key);
-    if (!reference && !trait) {
-      reference = await this.seedReference(task.collection, halfLifeHours, now);
+    if (!reference && seedSlug !== undefined) {
+      const seed = this.referenceSeeds.get(key) ?? this.seedReference(seedSlug, halfLifeHours, now);
+      this.referenceSeeds.set(key, seed);
+      reference = await seed;
+      this.referenceSeeds.delete(key);
     }
     if (sample !== null) reference = nextReference(reference, sample, now, halfLifeHours);
     if (reference) this.references.set(key, reference);
     return reference?.price ?? null;
+  }
+
+  /**
+   * A bid task's `referenceOf` the floor, which a crossed book leaves out. A trait bid with
+   * `maxCollectionFloorPercent` trades at the collection's price, so it takes the lower of its
+   * trait's average and the collection's, which has a history to seed from where the trait's starts
+   * at the first floor read: a bid started right after a jump would otherwise follow it.
+   */
+  private async bidReferenceOf(task: BidTask, snapshot: BidSnapshot): Promise<bigint | null> {
+    const { floorPrice, collectionFloorPrice, bestCompetingBid } = snapshot;
+    const crossed = isCrossed(floorPrice, bestCompetingBid);
+    const ownReference = await this.referenceOf(task, crossed ? null : floorPrice);
+    if (
+      !task.reference ||
+      task.kind !== 'traitBid' ||
+      task.maxCollectionFloorPercent === undefined
+    ) {
+      return ownReference;
+    }
+    const { halfLifeHours } = task.reference;
+    const collectionReference = await this.smoothedPrice(
+      JSON.stringify(['collection', task.collection, halfLifeHours]),
+      isCrossed(collectionFloorPrice, bestCompetingBid) ? null : collectionFloorPrice,
+      halfLifeHours,
+      task.collection,
+    );
+    const references = [ownReference, collectionReference].filter((price) => price !== null);
+    return references.length > 0 ? lowestOf(references) : null;
   }
 
   /**
