@@ -1313,6 +1313,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         ? await this.readLoanBook(run.task)
         : undefined;
     const gondiListings = new Map<bigint, OwnListing[]>();
+    const unlistedPrices = new Map<bigint, bigint>();
     const unread = new Set<bigint>();
     let exitMarket = held.length > 0 ? await this.readExitMarket(run.task) : undefined;
     for (const [index, tokenId] of tokenIds.entries()) {
@@ -1351,7 +1352,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
           listedSince: this.listedSinceOf(run.task, tokenId, now, snapshot.owned),
         });
         if (!decision) continue;
-        gondiListings.set(tokenId, snapshot.ownListings);
+        if (decision.type === 'wait' && decision.reason === 'tradingDisabled') {
+          unlistedPrices.set(tokenId, decision.price);
+        } else {
+          gondiListings.set(tokenId, snapshot.ownListings);
+        }
         const { state, listing } = await this.carryOutListing(run.task, scope, decision);
         items.push({ tokenId, state });
         if (listing) orders.push(listingOrder(listing, tokenId));
@@ -1360,7 +1365,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         items.push({ tokenId, state: { status: 'failing', error: String(error) } });
       }
     }
-    if (mirrors) await this.mirrorItems(run.task, mirrors, gondiListings, unread);
+    if (mirrors) await this.mirrorItems(run.task, mirrors, gondiListings, unlistedPrices, unread);
     if (loanBook) await this.lendItems(run.task, loanBook, gondiListings, unread);
     run.orders = orders;
     this.update(run, { status: 'listingInventory', items });
@@ -1509,19 +1514,25 @@ export class Runner extends EventEmitter<RunnerEvents> {
   /**
    * Carries out `decideMirror` for every item the round listed or that has an OpenSea listing,
    * cancelling before placing; an item whose GONDI read failed is left as it is. `gondiListings`
-   * holds each listed item's GONDI listings, so an item missing from it (sold, moved, or no longer
-   * held) has its OpenSea listings cancelled. Each item fails on its own, reported as `mirror`.
+   * holds each listed item's GONDI listings, and `unlistedPrices` the price of each item GONDI takes
+   * no listing of, so an item missing from both (sold, moved, or no longer held) has its OpenSea
+   * listings cancelled. Each item fails on its own, reported as `mirror`.
    */
   private async mirrorItems(
     task: ListingTask,
     { listings: mirrors, fees }: MirrorBook,
     gondiListings: Map<bigint, OwnListing[]>,
+    unlistedPrices: Map<bigint, bigint>,
     unread: Set<bigint>,
   ) {
     const mirror = this.market.mirror;
     if (!task.openSeaListing || !mirror) return;
     const { markupPercent, expirationMinutes } = task.openSeaListing;
-    const tokenIds = new Set([...gondiListings.keys(), ...mirrors.map((item) => item.tokenId)]);
+    const tokenIds = new Set([
+      ...gondiListings.keys(),
+      ...unlistedPrices.keys(),
+      ...mirrors.map((item) => item.tokenId),
+    ]);
     for (const tokenId of tokenIds) {
       if (unread.has(tokenId)) continue;
       const now = this.now();
@@ -1529,6 +1540,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         markupPercent,
         fees,
         gondiListings: gondiListings.get(tokenId) ?? [],
+        unlistedPrice: unlistedPrices.get(tokenId),
         mirrors: mirrors.filter((item) => item.tokenId === tokenId),
         priceStep: mirror.priceStep,
         refreshMarginMs: refreshMarginMs(expirationMinutes, this.file.pollSeconds),

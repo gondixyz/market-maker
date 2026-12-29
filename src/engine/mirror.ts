@@ -18,6 +18,8 @@ export type DecideMirrorInput = {
   fees: MirrorFees | null;
   /** The item's GONDI listings, live or not; none when the wallet no longer holds the item. */
   gondiListings: OwnListing[];
+  /** What the item is priced from instead when GONDI takes no listings of its collection. */
+  unlistedPrice?: bigint;
   /** The item's listings on the mirror venue. */
   mirrors: MirrorListing[];
   /** The step the venue prices listings on; the mirror price rounds up onto its grid. */
@@ -53,12 +55,14 @@ const isCancellable = (mirror: MirrorListing, now: Date) =>
  * new one is placed. Every other live mirror is cancelled once the venue takes it off-chain, and
  * left up until then: a cheaper stale one still sells above GONDI's price, and a dearer one never
  * sells first. With no live GONDI listing (the item sold, moved, or is waiting), every live mirror
- * is cancelled, as nothing prices it.
+ * is cancelled, as nothing prices it. `unlistedPrice` stands in for the GONDI listing when GONDI
+ * takes none of the collection, so the item stays listed on OpenSea alone.
  */
 export const decideMirror = ({
   markupPercent,
   fees,
   gondiListings,
+  unlistedPrice,
   mirrors,
   priceStep,
   refreshMarginMs,
@@ -66,7 +70,9 @@ export const decideMirror = ({
 }: DecideMirrorInput): MirrorDecision => {
   const live = mirrors.filter((mirror) => mirror.expiration.getTime() > now.getTime());
   const gondi = cheapestListing(gondiListings.filter((listing) => isLive(listing, now)));
-  const price = gondi ? mirrorPrice(gondi.price, markupPercent, fees, priceStep) : null;
+  const basePrice = unlistedPrice ?? gondi?.price;
+  const price =
+    basePrice === undefined ? null : mirrorPrice(basePrice, markupPercent, fees, priceStep);
   const kept = live.find(
     (mirror) =>
       mirror.price === price && mirror.expiration.getTime() - now.getTime() > refreshMarginMs,

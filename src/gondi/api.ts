@@ -86,7 +86,7 @@ const ORDERS_QUERY = `query orders($side: OrderSide, $collectionIds: [Int!], $tr
 
 const COLLECTION_MARKET_QUERY = `query collectionMarket($slug: String!, $currencyAddresses: [Address!]) {
   collection: getCollectionBySlug(slug: $slug) {
-    id actionsEnabled seaportConduitKey contractData { contractAddress }
+    id actionsEnabled tradingEnabled seaportConduitKey contractData { contractAddress }
     royalties { beneficiary percentage required }
     statistics {
       minAskPrice(currencyAddresses: $currencyAddresses) { amount }
@@ -190,6 +190,7 @@ const collectionMarketResult = z.object({
     .object({
       id: z.string().transform(Number),
       actionsEnabled: z.boolean(),
+      tradingEnabled: z.boolean(),
       seaportConduitKey: z.string().transform((value) => value as Hex),
       contractData: z.object({ contractAddress: address }),
       royalties: z.array(
@@ -349,8 +350,10 @@ export type CollectionMarket = {
   collectionId: number;
   contractAddress: Address;
   seaportConduitKey: Hex;
-  /** Whether GONDI takes orders on the collection; it refuses its bids otherwise. */
+  /** Whether GONDI takes collection and trait bids on the collection. */
   actionsEnabled: boolean;
+  /** Whether GONDI takes any order on the collection; it refuses its listings and bids otherwise. */
+  tradingEnabled: boolean;
   /** The cheapest active listing in the requested currencies, or `null` when nothing is listed. */
   floorPrice: bigint | null;
   royalties: { beneficiary: Address; percentage: number; required: boolean }[];
@@ -436,7 +439,8 @@ export class GondiApi {
       collectionId: collection.id,
       contractAddress: collection.contractData.contractAddress,
       seaportConduitKey: collection.seaportConduitKey,
-      actionsEnabled: collection.actionsEnabled,
+      actionsEnabled: collection.actionsEnabled && collection.tradingEnabled,
+      tradingEnabled: collection.tradingEnabled,
       floorPrice: collection.statistics.minAskPrice?.amount ?? null,
       royalties: collection.royalties,
     };
