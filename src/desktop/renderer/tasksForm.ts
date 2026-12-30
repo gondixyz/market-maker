@@ -275,11 +275,11 @@ export const fileOf = (form: TasksForm) =>
       exposureLimit: form.exposureLimit.trim(),
       pollSeconds: numberOf(form.pollSeconds),
       ...(form.lossLimitsEnabled && {
-        lossLimits: {
+        lossLimits: withoutEmpty({
           dailyUsd: numberOf(form.dailyUsd),
           weeklyUsd: numberOf(form.weeklyUsd),
           since: sinceOf(form),
-        },
+        }),
       }),
       tasks: form.tasks.map(taskFileOf),
     }),
