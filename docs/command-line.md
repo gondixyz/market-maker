@@ -187,14 +187,16 @@ on its own venue; a task on the other venue keeps it instead, which is why a col
 OpenSea bid tasks both take `resaleBid`. Once it fills, `bidExit` sells the item at once, as it does
 any item worth more than it cost.
 
-The offer counts against the file's `resaleLimit` rather than `exposureLimit`, and the file needs
-a listing with `bidExit` on the collection. A collection keeps one resale offer however many bid
-tasks it has, and none while the wallet holds more than when the offer went up, or more than
-`maxItems` (an item a resale offer bought is not sold yet; a restart keeps only the `maxItems`
-check), once its `bidExit` has tried its `maxPerDay` sales today, while gas is over
-`bidExit`'s `maxGasGwei`, on a crossed book, or at a loss cap the bot could not measure this round
-(a loss cap it measured does not stop it, since the offer only buys what sells again at a profit). The desktop app ignores `bidExit`, so
-it keeps no resale offers either.
+The offer counts against the file's `resaleLimit` rather than `exposureLimit`, and the file needs a
+listing with `bidExit` on the collection. It counts there for as long as it is live, even once the
+price has moved and the marketplace does not take its cancel yet (a restart forgets which offers
+were resale ones, so until then such an offer counts against `exposureLimit`). A collection keeps
+one resale offer however many bid tasks it has, and none while the wallet holds more than when the
+offer went up, or more than `maxItems` (an item a resale offer bought is not sold yet; a restart
+keeps only the `maxItems` check), once its `bidExit` has tried its `maxPerDay` sales today, while
+gas is over `bidExit`'s `maxGasGwei`, on a crossed book, or at a loss cap the bot could not measure
+this round (a loss cap it measured does not stop it, since the offer only buys what sells again at a
+profit). The desktop app ignores `bidExit`, so it keeps no resale offers either.
 
 ### Loss limits
 

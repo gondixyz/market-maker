@@ -2122,6 +2122,113 @@ describe('Runner with a resale bid', () => {
     expect(market.exitSales.map((sale) => sale.scope.tokenId)).toEqual([2n]);
   });
 
+  /** Locks every live offer, as the marketplace does for its first minutes. */
+  const lockOffers = (market: FakeMarket) => {
+    for (const bid of market.ownBids) bid.cancellableFrom = new Date(NOW.getTime() + 60_000);
+  };
+  const reportsOf = (runner: Runner) => {
+    const reports: RoundReport[] = [];
+    runner.on('round', (report) => reports.push(report));
+    return reports;
+  };
+
+  test.each([
+    [
+      'once the resale price moves',
+      (market: FakeMarket) => {
+        market.exitBid = { id: '0xoffer', venue: 'opensea', netPrice: eth('9.5') };
+      },
+    ],
+    [
+      'once there is no resale price',
+      (market: FakeMarket) => {
+        market.exitBid = null;
+      },
+    ],
+    [
+      'once the task waits on something else',
+      (market: FakeMarket) => {
+        market.market = { ...market.market, bestCompetingBid: eth('11') };
+      },
+    ],
+    [
+      'once the task bids as usual at another price',
+      (market: FakeMarket) => {
+        market.market = { ...market.market, held: 0 };
+      },
+    ],
+  ])('counts a locked offer against resaleLimit %s', async (_name, change) => {
+    const market = marketAtMaxItems();
+    const runner = resaleRunner(market, [resaleTask(), exitTask]);
+    const reports = reportsOf(runner);
+    await runner.round();
+    lockOffers(market);
+    change(market);
+
+    await runner.round();
+
+    expect([market.placed.length, market.cancelled]).toEqual([1, []]);
+    expect(reports[1].tasks[0].resaleCommitment).toBe(eth('9.41'));
+    expect(reports[1].committed).toBe(0n);
+
+    market.ownBids[0].active = false;
+    market.exitBid = null;
+    await runner.round();
+    expect(reports[2].tasks[0].resaleCommitment).toBe(0n);
+  });
+
+  test('counts an offer the task now bids with as usual against exposureLimit', async () => {
+    const market = marketAtMaxItems();
+    const runner = resaleRunner(market, [resaleTask(), exitTask]);
+    const reports = reportsOf(runner);
+    await runner.round();
+    lockOffers(market);
+    market.market = { ...market.market, held: 0, bestCompetingBid: eth('9.4') };
+
+    await runner.round();
+
+    expect(market.placed).toHaveLength(1);
+    expect(reports[1].tasks[0].resaleCommitment).toBe(0n);
+    expect(reports[1].committed).toBe(eth('9.41'));
+  });
+
+  test.each([
+    ['a second collection past resaleLimit', 'azuki'],
+    ['the same collection', 'pudgypenguins'],
+  ])('places no offer on %s while a locked one is up', async (_name, collection) => {
+    const gondi = marketAtMaxItems();
+    const openSea = marketAtMaxItems(0);
+    openSea.exitBid = null;
+    gondi.terms.set('azuki', { floorPrice: eth('10'), feeBps: 550n });
+    const runner = new Runner(
+      new VenueMarket(gondi, { gondi, opensea: openSea }),
+      tasksFileOf(
+        [
+          resaleTask('first'),
+          resaleTask('second', { collection, venue: 'opensea' }),
+          exitTask,
+          ...(collection === 'azuki' ? [{ ...exitTask, id: 'azuki-all', collection }] : []),
+        ],
+        { ...LOSS_LIMITS, resaleLimit: collection === 'azuki' ? '10' : '100' },
+      ),
+      NOW,
+      () => NOW,
+    );
+    openSea.market = { ...openSea.market, actionsEnabled: false };
+    await runner.round();
+    lockOffers(gondi);
+    openSea.market = { ...openSea.market, held: 1, actionsEnabled: true };
+    gondi.exitBid = { id: '0xoffer', venue: 'gondi', netPrice: eth('9.5') };
+
+    await runner.round();
+
+    expect([gondi.placed.length, openSea.placed.length]).toEqual([1, 0]);
+
+    gondi.ownBids[0].active = false;
+    await runner.round();
+    expect([gondi.placed.length, openSea.placed.length]).toEqual([1, 1]);
+  });
+
   test('keeps one offer per collection', async () => {
     const market = marketAtMaxItems();
 

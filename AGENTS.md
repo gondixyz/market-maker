@@ -96,8 +96,9 @@ and the README's "Download" say how to open them.
   trait's has none, so it starts at the first price read), each
   collection's floor at the start of the loss windows, which a restart reads again, the trait floor
   each item was last valued at, which a restart forgets for the items already sold, and which
-  `openSeaListing` tasks may still have OpenSea listings to cancel, and which `loanOffer` tasks
-  may still have loan offers to hide.
+  `openSeaListing` tasks may still have OpenSea listings to cancel, which `loanOffer` tasks
+  may still have loan offers to hide, and which bids are `resaleBid` offers, so after a restart one
+  whose price has moved counts against `exposureLimit` instead of `resaleLimit` until it is cancelled.
 - **Decisions are pure.** New behavior goes into `reconcile` or `pricing` with a table-style test,
   and the runner only carries decisions out.
 - **Amounts are `bigint` wei.** The tasks file takes ETH strings and parses them once, at load.
