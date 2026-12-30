@@ -35,6 +35,7 @@ import { DesktopController } from './controller';
 import { registerHandlers } from './handlers';
 import { KeyVault, SecretFile, secureStorage } from './keyVault';
 import { walletProfile } from './profile';
+import { withdrawBeforeQuit } from './quit';
 import { TasksStore } from './tasksStore';
 import { sendsUsageStatistics, Telemetry } from './telemetry';
 import { availableUpdate, LATEST_RELEASE_URL } from './update';
@@ -205,17 +206,16 @@ const main = async () => {
   );
   void telemetry.capture({ event: 'market_maker_app_started' });
 
-  let withdrawn = false;
-  app.on('before-quit', async (event) => {
-    if (withdrawn || !controller.isRunning()) return;
-    event.preventDefault();
-    withdrawn = true;
-    await controller
-      .cancelAll()
-      .catch((error) => dialog.showErrorBox('Bids not withdrawn', String(error)));
-    await telemetry.flush();
-    app.quit();
-  });
+  withdrawBeforeQuit(
+    app,
+    () => controller.isRunning(),
+    async () => {
+      await controller
+        .cancelAll()
+        .catch((error) => dialog.showErrorBox('Bids not withdrawn', String(error)));
+      await telemetry.flush();
+    },
+  );
   app.on('window-all-closed', () => app.quit());
 };
 
