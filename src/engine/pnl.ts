@@ -17,6 +17,8 @@ export type ClosedSale = {
   cost: bigint;
   boughtAt: Date;
   timestamp: Date;
+  /** The sale's own fees, as its `Fill` has them; the collection's when unset. */
+  feeBps?: bigint;
 };
 
 /** The wallet's trades since `since`: what it still holds and what it sold, each with its cost. */
@@ -124,6 +126,7 @@ export const ledgerOf = (fills: Fill[], since: Date): Ledger => {
       cost: position.cost,
       boughtAt: position.boughtAt,
       timestamp: fill.timestamp,
+      ...(fill.feeBps !== undefined && { feeBps: fill.feeBps }),
     });
     open.delete(key);
   }
@@ -160,8 +163,12 @@ export const tradedCollections = (ledger: Ledger) => slugsOf(ledger.positions, l
 /** What a sale at `price` pays the seller: the price net of royalties and fees. */
 export const netOf = (price: bigint, feeBps: bigint) => price - (price * feeBps) / BPS;
 
+/** What a sale paid the wallet: its price net of its own fees, or of the collection's `feeBps`. */
+export const saleProceeds = (sale: ClosedSale, feeBps: bigint) =>
+  netOf(sale.price, sale.feeBps ?? feeBps);
+
 /** What a sale made: its price net of fees over what the item cost. */
-const saleProfit = (sale: ClosedSale, feeBps: bigint) => netOf(sale.price, feeBps) - sale.cost;
+const saleProfit = (sale: ClosedSale, feeBps: bigint) => saleProceeds(sale, feeBps) - sale.cost;
 
 /** A held item's profit if it sold at `floorPrice` today, net of fees like a sale. */
 const heldProfit = (position: Position, floorPrice: bigint, feeBps: bigint) =>
@@ -243,7 +250,7 @@ const valuation = (
     const soldIn = (window: Window) =>
       sale.timestamp < starts[window]
         ? 0n
-        : netOf(sale.price, saleTerms.feeBps) -
+        : saleProceeds(sale, saleTerms.feeBps) -
           startValue(
             sale,
             starts[window],

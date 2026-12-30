@@ -369,6 +369,10 @@ class UnlistedOrders<Order extends { id: string; placedAt: Date }> {
   }
 }
 
+/** What a sale of the collection's items on OpenSea must pay in fees and royalties, in basis points. */
+export const requiredFeeBps = ({ fees }: OpenSeaCollection) =>
+  fees.filter((fee) => fee.required).reduce((total, { fee }) => total + basisPoints(fee), 0n);
+
 /**
  * The engine's bid venue on OpenSea: WETH collection offers posted with the operator's own
  * OpenSea API key, signed by the bot wallet. Competing bids are OpenSea's other collection offers,
@@ -602,10 +606,7 @@ export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
 
   /** The collection's required fees, which `placeMirrorListing` pays out of the price. */
   async mirrorFeeBps(slug: string) {
-    const { fees } = await this.terms(slug);
-    return fees
-      .filter((fee) => fee.required)
-      .reduce((total, { fee }) => total + basisPoints(fee), 0n);
+    return requiredFeeBps(await this.terms(slug));
   }
 
   /**

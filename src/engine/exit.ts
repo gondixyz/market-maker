@@ -1,7 +1,7 @@
 import { aboveBy, basisPoints, belowBy, BPS, percentOf } from './basisPoints';
 import { lowestOf } from './extremes';
 import type { ExitOffer } from './market';
-import { type ClosedSale, netOf, type Position } from './pnl';
+import { type ClosedSale, type Position, saleProceeds } from './pnl';
 import { floorToStep, type PriceStep } from './priceStep';
 import type { BidExit, RebuyAfterSale } from './task';
 
@@ -176,7 +176,7 @@ export const saleCooldowns = (
 ): ExitSale[] =>
   sales
     .map((sale) => ({
-      proceeds: belowBy(netOf(sale.price, feeBps), marginPercent),
+      proceeds: belowBy(saleProceeds(sale, feeBps), marginPercent),
       until: new Date(sale.timestamp.getTime() + cooldownMinutes * 60_000),
     }))
     .filter((cooldown) => cooldown.until > now);

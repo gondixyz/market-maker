@@ -130,7 +130,7 @@ const COLLECTION_SALES_QUERY = `query collectionSales($collectionIds: [Int!], $c
   sales: listSales(collections: $collectionIds, currencyAddresses: $currencyAddresses,
     fromTimestamp: $fromTimestamp, toTimestamp: $toTimestamp, after: $after, first: 100,
     sortBy: [{ field: TIMESTAMP, order: ASC }]) {
-    edges { node { price timestamp originatedFromAsk } }
+    edges { node { price timestamp marketPlace originatedFromAsk } }
     pageInfo { hasNextPage endCursor }
   }
 }`;
@@ -235,7 +235,12 @@ const sale = z.object({
   nft: z.object({ tokenId: amount, collection: z.object({ slug: z.string() }) }),
 });
 const salesResult = z.object({ sales: connection(sale) });
-const collectionSale = z.object({ price: amount, timestamp: date, originatedFromAsk: z.boolean() });
+const collectionSale = z.object({
+  price: amount,
+  timestamp: date,
+  marketPlace: z.string(),
+  originatedFromAsk: z.boolean(),
+});
 const collectionSalesResult = z.object({
   sales: connection(collectionSale.extend({ originatedFromAsk: z.boolean().nullable() })),
 });
