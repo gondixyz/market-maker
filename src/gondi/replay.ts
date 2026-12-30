@@ -242,7 +242,10 @@ export class PriceReplay implements PriceApi {
     const isAsk = filter.side === 'ASK';
     const price = isAsk ? sample?.floorPrice : sample?.bestBid;
     return {
-      orders: collection && sample && price != null ? [replayOrder(collection, sample, isAsk)] : [],
+      orders:
+        collection && sample && price != null
+          ? [replayOrder(collection, sample, isAsk, this.now())]
+          : [],
       nextCursor: null,
     };
   }
@@ -261,11 +264,15 @@ export class PriceReplay implements PriceApi {
   }
 }
 
-/** The sample's floor as a listing (`isAsk`) or its best bid as a collection bid. */
+/**
+ * The sample's floor as a listing (`isAsk`) or its best bid as a collection bid. It expires a day
+ * after `now`, the wall clock rather than the replay's, since the bot skips expired orders by it.
+ */
 const replayOrder = (
   collection: ReplayCollection,
   sample: PriceSample,
   isAsk: boolean,
+  now: Date,
 ): ApiOrder => ({
   __typename: isAsk ? 'SingleNFTOrder' : 'CollectionOrder',
   id: +sample.at / REPLAY_STEP_MS,
@@ -275,7 +282,7 @@ const replayOrder = (
   isAsk,
   status: 'OrderStatus.Active',
   startTime: sample.at,
-  expiration: new Date(+sample.at + DAY_MS),
+  expiration: new Date(+now + DAY_MS),
   executions: 0,
   maxExecutions: 1,
   cancelsOffChain: true,
