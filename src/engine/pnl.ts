@@ -365,17 +365,35 @@ export const lossReport = ({
  * One collection's profit since `since`, in wei: `realized` is what its sales made net of fees
  * over what they cost, `unrealized` what its held items would make at their floor today, net of fees
  * and not clipped at zero, or `null` while items are held with no floor. `averageCost` is what each
- * of those held items cost on average, or `null` with none.
+ * of those held items cost on average, or `null` with none; `invested` is what they cost in all.
  */
 export type CollectionPnl = {
   slug: string;
   realized: bigint;
   unrealized: bigint | null;
   averageCost: bigint | null;
+  invested: bigint;
 };
 
-/** The wallet's profit since `since`, one entry per collection it traded, with ETH's USD price. */
-export type PnlReport = { ethUsd: number; collections: CollectionPnl[] };
+/** A sale beside what it made, in wei: its price net of royalties and fees over its cost. */
+export type SaleWithProfit = ClosedSale & { profit: bigint };
+
+/**
+ * The wallet's profit since `since`, one entry per collection it traded and one per sale, with
+ * ETH's USD price.
+ */
+export type PnlReport = {
+  ethUsd: number;
+  collections: CollectionPnl[];
+  sales: SaleWithProfit[];
+};
+
+/** Each sale of the ledger with its profit; one whose collection has no terms is left out. */
+export const salesWithProfit = (ledger: Ledger, terms: Map<string, SaleTerms>): SaleWithProfit[] =>
+  ledger.sales.flatMap((sale) => {
+    const saleTerms = terms.get(sale.slug);
+    return saleTerms ? [{ ...sale, profit: saleProfit(sale, saleTerms.feeBps) }] : [];
+  });
 
 /**
  * The profit of every collection the ledger traded whose terms are in `terms`; one without them
@@ -387,14 +405,15 @@ export const pnlOf = (
   ledger: Ledger,
   terms: Map<string, SaleTerms>,
   traitFloors: TraitFloors = new Map(),
-): CollectionPnl[] =>
-  tradedCollections(ledger).flatMap((slug) => {
+): CollectionPnl[] => {
+  const sales = salesWithProfit(ledger, terms);
+  return tradedCollections(ledger).flatMap((slug) => {
     const collectionTerms = terms.get(slug);
     if (!collectionTerms) return [];
     const { floorPrice, feeBps } = collectionTerms;
-    const realized = ledger.sales
+    const realized = sales
       .filter((sale) => sale.slug === slug)
-      .reduce((total, sale) => total + saleProfit(sale, feeBps), 0n);
+      .reduce((total, sale) => total + sale.profit, 0n);
     const positions = ledger.positions.filter((position) => position.slug === slug);
     const unrealized =
       positions.length > 0 && floorPrice === null
@@ -407,5 +426,6 @@ export const pnlOf = (
           );
     const cost = positions.reduce((total, position) => total + position.cost, 0n);
     const averageCost = positions.length > 0 ? cost / BigInt(positions.length) : null;
-    return [{ slug, realized, unrealized, averageCost }];
+    return [{ slug, realized, unrealized, averageCost, invested: cost }];
   });
+};

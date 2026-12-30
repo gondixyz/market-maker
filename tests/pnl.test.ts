@@ -354,6 +354,7 @@ describe('pnlOf', () => {
         realized: eth('1.5'),
         unrealized: eth('0.5'),
         averageCost: eth('9'),
+        invested: eth('9'),
       },
     ]);
   });
@@ -362,7 +363,13 @@ describe('pnlOf', () => {
     const ledger = ledgerOf([buy('2030-01-09T00:00:00Z', '14')], LIMITS.since);
 
     expect(pnlOf(ledger, TERMS, new Map([['pudgypenguins#1', eth('20')]]))).toEqual([
-      { slug: 'pudgypenguins', realized: 0n, unrealized: eth('5'), averageCost: eth('14') },
+      {
+        slug: 'pudgypenguins',
+        realized: 0n,
+        unrealized: eth('5'),
+        averageCost: eth('14'),
+        invested: eth('14'),
+      },
     ]);
   });
 
@@ -371,7 +378,13 @@ describe('pnlOf', () => {
     const terms = new Map([['pudgypenguins', { floorPrice: null, feeBps: 500n }]]);
 
     expect(pnlOf(ledger, terms)).toEqual([
-      { slug: 'pudgypenguins', realized: 0n, unrealized: null, averageCost: eth('9') },
+      {
+        slug: 'pudgypenguins',
+        realized: 0n,
+        unrealized: null,
+        averageCost: eth('9'),
+        invested: eth('9'),
+      },
     ]);
   });
 });
@@ -386,7 +399,7 @@ describe("pnlOf's average cost", () => {
     ];
 
     expect(pnlOf(ledgerOf(fills, LIMITS.since), TERMS)).toMatchObject([
-      { averageCost: eth('8.5') },
+      { averageCost: eth('8.5'), invested: eth('17') },
     ]);
   });
 

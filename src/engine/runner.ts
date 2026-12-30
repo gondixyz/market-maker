@@ -47,6 +47,7 @@ import {
   pnlOf,
   type PnlReport,
   type Position,
+  salesWithProfit,
   tradedCollections,
   type TraitFloors,
   valuedCollections,
@@ -877,7 +878,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
       if (result.status === 'fulfilled') terms.set(older[index], result.value);
     }
     for (const [slug, slugTerms] of terms) this.saleTermsRead.set(slug, slugTerms);
-    return { loss, pnl: { ethUsd, collections: pnlOf(ledger, terms, traitFloors) } };
+    const collections = pnlOf(ledger, terms, traitFloors);
+    return { loss, pnl: { ethUsd, collections, sales: salesWithProfit(ledger, terms) } };
   }
 
   /**

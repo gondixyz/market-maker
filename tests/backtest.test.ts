@@ -168,6 +168,7 @@ describe('runBacktest', () => {
       realized: eth('9.95') - (eth('9.95') * 50n) / 10_000n - eth('9.05'),
       unrealized: 0n,
       averageCost: null,
+      invested: 0n,
     });
     const atTheFloor = eth('10') - (eth('10') * 50n) / 10_000n - eth('9.05');
     expect(result.worstDrawdown).toBe(atTheFloor - pnl!.realized);
