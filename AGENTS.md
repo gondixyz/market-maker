@@ -135,4 +135,6 @@ and the README's "Download" say how to open them.
 - **Desktop-only packages are `devDependencies`.** Electron, React and Vite are bundled into `out/`
   at build time, so nothing the CLI runs depends on them.
 - **Mainnet unless told otherwise.** `MARKET_MAKER_CHAIN_ID` selects a local fork; with no new
-  variable set, the bot must keep targeting mainnet.
+  variable set, the bot must keep targeting mainnet. Every other network is refused, by chain id in
+  `chainFrom` and by collection in `GondiApi.collectionMarket`, since the bot's currencies, swaps and
+  Seaport conduits are Ethereum's.

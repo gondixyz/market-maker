@@ -8,19 +8,21 @@ import { parsePriceHistory, PriceReplay } from '../gondi/replay';
 import { OpenSeaApi } from '../opensea/api';
 
 const DEFAULT_REPLAY_SPEED = 168;
+/** The local chain the `gondi` SDK knows when `ANVIL_CHAIN_ID` names no other. */
+const DEFAULT_FORK_CHAIN_ID = 31337;
 
 type Environment = Record<string, string | undefined>;
 
 /**
- * The chain the bot signs for, from `MARKET_MAKER_CHAIN_ID`: Ethereum mainnet when unset. Any other
- * id is a local fork of mainnet (WETH, Seaport and its conduits sit at their mainnet addresses), so
- * it takes mainnet's definition under that id and needs `MARKET_MAKER_RPC_URL`, since mainnet's
- * public endpoint would answer for the wrong chain.
+ * The chain the bot signs for, from `MARKET_MAKER_CHAIN_ID`: Ethereum mainnet when unset. The only
+ * other id it takes is the SDK's local chain, a fork of mainnet (WETH, Seaport and its conduits sit
+ * at their mainnet addresses), so it takes mainnet's definition under that id and needs
+ * `MARKET_MAKER_RPC_URL`, since mainnet's public endpoint would answer for the wrong chain. Any
+ * other network GONDI runs on is refused: the bot's currencies and swaps are Ethereum's.
  *
  * IMPLEMENTATION NOTE: the `gondi` SDK picks its contract addresses by `wallet.chain.id`. Besides
  * mainnet it knows one local chain, `ANVIL_CHAIN_ID` (31337 when unset), whose addresses it reads
- * from `GONDI_*` variables such as `GONDI_MULTI_SOURCE_LOAN_V8`; an id it does not know throws
- * `No contracts found for chain <id>` (`buildContractsByChain` in the SDK's `src/contracts.ts`,
+ * from `GONDI_*` variables such as `GONDI_MULTI_SOURCE_LOAN_V8` (`src/deploys.ts` in
  * https://github.com/gondixyz/gondi-js). `defineChain` is viem's way to declare a chain it does not
  * ship (https://viem.sh/docs/chains/introduction#custom-chains).
  */
@@ -31,6 +33,10 @@ export const chainFrom = (environment: Environment): Chain => {
   if (!Number.isSafeInteger(id) || id <= 0)
     throw new Error('MARKET_MAKER_CHAIN_ID must be a positive integer chain id');
   if (id === mainnet.id) return mainnet;
+  if (id !== Number(environment.ANVIL_CHAIN_ID || DEFAULT_FORK_CHAIN_ID))
+    throw new Error(
+      `MARKET_MAKER_CHAIN_ID is chain ${id}: the market maker trades on Ethereum only, or on a local fork of it, whose id is 31337 unless ANVIL_CHAIN_ID sets another`,
+    );
   if (!environment.MARKET_MAKER_RPC_URL)
     throw new Error(
       'MARKET_MAKER_RPC_URL must point at the fork when MARKET_MAKER_CHAIN_ID is set',
