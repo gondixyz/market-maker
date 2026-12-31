@@ -100,6 +100,15 @@ describe('formOf and fileOf', () => {
   });
 
   test.each([
+    ['daily', { dailyUsd: 50 }],
+    ['weekly', { weeklyUsd: 200 }],
+  ])('carry a lone %s loss cap through the form unchanged', (_name, cap) => {
+    const file = fileWith({ lossLimits: { ...cap, since: '2026-11-05T00:00:00Z' } });
+
+    expect(parsedFrom(formOf(JSON.stringify(file)))).toEqual(parseTasksFile(file));
+  });
+
+  test.each([
     ['a loss start past midnight', '2026-11-05T15:30:00Z', '2026-11-05'],
     ['a loss start with an offset', '2026-11-05T02:00:00+09:00', '2026-11-04'],
   ])('show the UTC day of %s and save it unchanged', (_name, since, day) => {
