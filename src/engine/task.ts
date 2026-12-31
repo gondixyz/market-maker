@@ -282,6 +282,11 @@ const task = z
           maxPerDay: z.number().int().positive().default(2),
           /** No sale while gas costs more than this, in gwei. */
           maxGasGwei: z.number().positive().default(30),
+          /**
+           * For this long after a sale, no bid on the collection pays as much as the sale brought
+           * in, so its buyer cannot sell the item straight back at a profit; 0 turns it off.
+           */
+          rebuyCooldownMinutes: z.number().nonnegative().default(60),
         })
         .optional(),
       /**

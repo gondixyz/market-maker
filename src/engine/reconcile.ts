@@ -13,7 +13,8 @@ export type WaitReason =
   | 'insufficientAllowance'
   | 'exposureLimit'
   | 'lossLimit'
-  | 'crossedBook';
+  | 'crossedBook'
+  | 'rebuyCooldown';
 
 /**
  * The waits a `resaleBid` offer stands in for: the caps on what the wallet holds, commits or has
@@ -62,7 +63,18 @@ export type ReconcileInput = {
   resalePrice: bigint | null;
   /** The task's smoothed floor, which caps the bid with a `reference`; `null` without one. */
   referencePrice?: bigint | null;
+  /**
+   * The most the task may pay while a `bidExit` sale on its collection is in its cooldown (see
+   * `rebuyCeiling`); `null` or omitted when none is.
+   */
+  rebuyCeiling?: bigint | null;
 };
+
+/** `task` with its `maxPrice` lowered to `rebuyCeiling`, when that is lower. */
+export const rebuyCapped = (task: BidTask, rebuyCeiling: bigint | null = null): BidTask =>
+  rebuyCeiling === null || rebuyCeiling >= task.maxPrice
+    ? task
+    : { ...task, maxPrice: rebuyCeiling };
 
 const floorMoved = (task: BidTask, floor: bigint | null, referenceFloor: bigint | null) => {
   if (task.haltOnFloorMovePercent === undefined || floor === null || !referenceFloor) return false;
@@ -216,6 +228,8 @@ const wallDecision = (
  * A halt still names every active bid, since a halted task gets no later round to withdraw them.
  * At `maxItems`, a ladder's `wallItems` keeps its lower offers up instead (`wallDecision`); a
  * `wallOnly` ladder keeps only those lower offers below `maxItems` too (`offerPrices`).
+ * While a `bidExit` sale is in its cooldown, every price is held under `rebuyCeiling`; when that
+ * leaves no price the task would have had without it, it waits on `rebuyCooldown`.
  * With a `resalePrice`, a wait on what the wallet holds, commits or has lost (`RESALE_WAITS`) keeps one offer
  * for one item at that price instead (`resale`), when the wallet's WETH and allowance cover it.
  */
@@ -234,7 +248,7 @@ export const reconcile = (input: ReconcileInput): Decision => {
 };
 
 const reconcileBids = ({
-  task,
+  task: uncapped,
   snapshot,
   now,
   pollSeconds,
@@ -242,7 +256,9 @@ const reconcileBids = ({
   exposureAvailable,
   lossLimitReached,
   referencePrice = null,
+  rebuyCeiling = null,
 }: ReconcileInput): Decision => {
+  const task = rebuyCapped(uncapped, rebuyCeiling);
   const activeBids = snapshot.ownBids.filter((bid) => bid.active);
   const withdrawable = cancellableAt(activeBids, now);
   const wanted = wantedQuantity(task, snapshot);
@@ -280,7 +296,8 @@ const reconcileBids = ({
       ? wanted
       : valueCappedQuantity(task.maxHeldValue, snapshot, price, wanted);
   if (price === null || quantity === null) {
-    return { type: 'wait', reason: 'noPrice', cancel: withdrawable };
+    const capped = price === null && offerPrices(uncapped, snapshot, referencePrice).length > 0;
+    return { type: 'wait', reason: capped ? 'rebuyCooldown' : 'noPrice', cancel: withdrawable };
   }
   if (quantity <= 0) return { type: 'wait', reason: 'maxHeldValue', cancel: withdrawable };
   const reason = waitReason(price * BigInt(quantity), snapshot, exposureAvailable);
