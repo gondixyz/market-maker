@@ -629,11 +629,14 @@ two, since `maxItems` counts what the wallet holds of the collection and a fill 
 stops both on the next round. Both can still fill within one round, before that count, so the pair
 can buy one item more than `maxItems` while committing only one bid's WETH. OpenSea refuses an
 offer the wallet's WETH does not cover. The other bid pricing modes work on OpenSea too, against its
-best offer, with 0.01 WETH as the price step: OpenSea refuses an offer off that grid, so a bid
-price is rounded down onto it.
+best offer.
+
+Bids on both venues sit on one price grid, which steps by the price: 0.0001 WETH below 0.1, 0.001
+from 0.1 and 0.01 from 1. GONDI and OpenSea both refuse a bid off it, so a bid price is rounded down
+onto it, and a price step in `pricing`, `behindGondi` or `resaleBid` is the step at that price.
 
 GONDI bids take `level` too. There the levels come from GONDI's collection bid book, which also
-lists the OpenSea offers GONDI indexes, each at its price on the collection's price step; the bot
+lists the OpenSea offers GONDI indexes, each at its own price; the bot
 reads it 20 bids at a time until it holds that many distinct prices, and at most 500 bids, so a
 level deeper than those hold waits (`noPrice`) rather than bid higher.
 

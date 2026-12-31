@@ -1,12 +1,13 @@
 import { zeroAddress } from 'viem';
 
-import type { Trait, Venue } from '../../engine/market';
+import type { Trait } from '../../engine/market';
+import { wethBidStep } from '../../engine/priceStep';
 import type { GondiApi, OrdersFilter } from '../../gondi/api';
 import { WETH } from '../../gondi/market';
-import { OPENSEA_PRICE_STEP } from '../../opensea/market';
 
 /**
- * The `slug` collection's price step on `venue`, its floor (the cheapest ETH or WETH listing) and
+ * The price step a bid at the `slug` collection's floor takes (GONDI and OpenSea share one grid, so
+ * it does not depend on the venue), its floor (the cheapest ETH or WETH listing) and
  * its top bid (the highest WETH collection bid on any marketplace GONDI indexes), in wei; `null`
  * for a floor or top bid the collection has none of. With a `trait`, the floor is the cheapest
  * listing of an item with it, and the top bid the highest bid such an item sells into: one on the
@@ -19,9 +20,8 @@ import { OPENSEA_PRICE_STEP } from '../../opensea/market';
  * orders: the trait's and the collection's books are read apart, as `GondiMarket` reads them.
  */
 export const collectionPricing = async (
-  api: Pick<GondiApi, 'collectionMarket' | 'priceStep' | 'orders' | 'traitMarket'>,
+  api: Pick<GondiApi, 'collectionMarket' | 'orders' | 'traitMarket'>,
   slug: string,
-  venue: Venue,
   trait?: Trait,
 ) => {
   const market = await api.collectionMarket({ slug, currencies: [zeroAddress, WETH] });
@@ -31,27 +31,25 @@ export const collectionPricing = async (
     { collections: [market.collectionId], orderTypes: ['COLLECTION'] },
     ...(traitMarket ? [{ traits: [traitMarket.traitId], orderTypes: ['TRAIT' as const] }] : []),
   ];
-  const [priceStep, topBid] = await Promise.all([
-    venue === 'opensea' ? OPENSEA_PRICE_STEP : api.priceStep(market.collectionId),
-    Promise.all(
-      books.map((book) =>
-        api.orders({
-          side: 'BID',
-          ...book,
-          currencies: [WETH],
-          sortBy: [{ field: 'PRICE', order: 'DESC' }],
-          limit: 1,
-        }),
-      ),
-    ).then(
-      (reads) =>
-        reads
-          .flatMap(({ orders }) => orders)
-          .reduce<
-            bigint | null
-          >((highest, order) => (highest === null || order.price > highest ? order.price : highest), null),
-      () => undefined,
+  const floor = traitMarket ? traitMarket.floorPrice : market.floorPrice;
+  const topBid = await Promise.all(
+    books.map((book) =>
+      api.orders({
+        side: 'BID',
+        ...book,
+        currencies: [WETH],
+        sortBy: [{ field: 'PRICE', order: 'DESC' }],
+        limit: 1,
+      }),
     ),
-  ]);
-  return { priceStep, floor: traitMarket ? traitMarket.floorPrice : market.floorPrice, topBid };
+  ).then(
+    (reads) =>
+      reads
+        .flatMap(({ orders }) => orders)
+        .reduce<
+          bigint | null
+        >((highest, order) => (highest === null || order.price > highest ? order.price : highest), null),
+    () => undefined,
+  );
+  return { priceStep: wethBidStep(floor ?? 0n), floor, topBid };
 };

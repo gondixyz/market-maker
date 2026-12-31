@@ -23,12 +23,11 @@ export type PriceSample = { at: Date; floorPrice: bigint | null; bestBid: bigint
 export type RecordedSale = { at: Date; price: bigint; tookAsk: boolean };
 
 /**
- * A recorded collection. `priceStep`, `saleFeeBps` and `sales` are what a backtest needs on top of
- * a replay; a history recorded before they were has them at `0n`, `0n` and none.
+ * A recorded collection. `saleFeeBps` and `sales` are what a backtest needs on top of a replay; a
+ * history recorded before they were has them at `0n` and none.
  */
 export type ReplayCollection = Omit<CollectionMarket, 'floorPrice'> & {
   samples: PriceSample[];
-  priceStep: bigint;
   saleFeeBps: bigint;
   sales: RecordedSale[];
 };
@@ -63,7 +62,6 @@ const priceHistory = z.object({
         .array(z.object({ at: date, floorPrice: wei, bestBid: wei }))
         .nonempty()
         .transform((samples) => samples.sort((first, second) => +first.at - +second.at)),
-      priceStep: integer.default(0n),
       saleFeeBps: integer.default(0n),
       sales: z
         .array(z.object({ at: date, price: integer, tookAsk: z.boolean() }))
@@ -179,7 +177,6 @@ export const recordPriceHistory = async ({
       seaportConduitKey: market.seaportConduitKey,
       royalties: market.royalties,
       samples: await recordSamples(api, slug, from, to),
-      priceStep: await api.priceStep(market.collectionId),
       saleFeeBps: await api.saleFeeBps(market.collectionId),
       sales: await recordSales(api, market.collectionId, from, to),
     };

@@ -66,8 +66,8 @@ export const registerHandlers = (
   ipc.handle(INVOKE_CHANNELS.searchCollections, (_event, query) =>
     controller.searchCollections(asString(query)),
   );
-  ipc.handle(INVOKE_CHANNELS.collectionPricing, (_event, slug, venue, trait) =>
-    controller.collectionPricing(asString(slug), asVenue(venue), asTrait(trait)),
+  ipc.handle(INVOKE_CHANNELS.collectionPricing, (_event, slug, trait) =>
+    controller.collectionPricing(asString(slug), asTrait(trait)),
   );
   ipc.handle(INVOKE_CHANNELS.collectionTraits, (_event, slug) =>
     controller.collectionTraits(asString(slug)),

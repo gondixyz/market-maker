@@ -513,20 +513,20 @@ const BID_PRICING: Record<BidPricingMode, PricingOption> = {
 const COLLECTION_PRICING_DELAY_MS = 400;
 
 /**
- * The price step, floor and top bid of `slug` on `venue`, or of its `trait`, read
+ * The price step, floor and top bid of `slug`, or of its `trait`, read
  * `COLLECTION_PRICING_DELAY_MS` after any of them last changed; `undefined` while it loads or with
  * no collection, `null` when it could not be read. An answer for an older pick is dropped.
  */
-const useCollectionPricing = (slug: string, venue: Venue, trait?: Trait) => {
+const useCollectionPricing = (slug: string, trait?: Trait) => {
   const [answer, setAnswer] = useState<{ key: string; pricing: CollectionPricing | null }>();
   const term = slug.trim();
   const { type, value } = trait ?? {};
-  const key = JSON.stringify([venue, term, type, value]);
+  const key = JSON.stringify([term, type, value]);
   useEffect(() => {
     if (!term) return;
     let current = true;
     const timer = setTimeout(() => {
-      api.collectionPricing(term, venue, type && value ? { type, value } : undefined).then(
+      api.collectionPricing(term, type && value ? { type, value } : undefined).then(
         (pricing) => current && setAnswer({ key, pricing }),
         () => current && setAnswer({ key, pricing: null }),
       );
@@ -535,7 +535,7 @@ const useCollectionPricing = (slug: string, venue: Venue, trait?: Trait) => {
       current = false;
       clearTimeout(timer);
     };
-  }, [key, term, venue, type, value]);
+  }, [key, term, type, value]);
   return term && answer?.key === key ? answer.pricing : undefined;
 };
 
@@ -653,7 +653,7 @@ const TaskEditor = ({
     isTraitBid && task.traitType && task.traitValue
       ? { type: task.traitType, value: task.traitValue }
       : undefined;
-  const collectionPricing = useCollectionPricing(task.collection, venue, pickedTrait);
+  const collectionPricing = useCollectionPricing(task.collection, pickedTrait);
   const pricingWarning =
     collectionPricing && (isListing ? undercutWarningOf : stepWarningOf)(task, collectionPricing);
   const pricing: Partial<Record<TaskForm['pricingMode'], PricingOption>> = isListing

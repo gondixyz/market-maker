@@ -1,6 +1,7 @@
 import { basisPoints, BPS, percentOf } from './basisPoints';
 import type { ExitOffer } from './market';
 import type { Position } from './pnl';
+import { floorToStep, type PriceStep } from './priceStep';
 import type { BidExit } from './task';
 
 const HOUR_MS = 60 * 60_000;
@@ -119,16 +120,15 @@ export const resalePrice = ({
   marginPercent: number;
   floorPrice: bigint | null;
   maxPrice: bigint;
-  priceStep: bigint;
+  priceStep: PriceStep;
 }): bigint | null => {
   if (!offer || gasPrice > BigInt(Math.round(maxGasGwei * 1e9))) return null;
   const proceeds = offer.netPrice - gasPrice * EXIT_GAS_UNITS;
   const profitable = (proceeds * BPS) / (BPS + basisPoints(marginPercent));
-  const belowFloor =
-    floorPrice === null ? profitable : floorPrice - (priceStep > 0n ? priceStep : 1n);
+  const belowFloor = floorPrice === null ? profitable : floorToStep(floorPrice - 1n, priceStep);
   const capped = [profitable, belowFloor, maxPrice].reduce((lowest, price) =>
     price < lowest ? price : lowest,
   );
-  const stepped = priceStep > 0n ? capped - (capped % priceStep) : capped;
+  const stepped = floorToStep(capped, priceStep);
   return stepped > 0n ? stepped : null;
 };

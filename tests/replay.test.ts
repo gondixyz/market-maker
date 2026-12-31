@@ -35,7 +35,6 @@ const fakeApi = (bidDays = ['2026-11-04', '2026-11-05']) => {
     queries.push(query);
     const respond = (data: object) => new Response(JSON.stringify({ data }));
     if (query.includes('query collectionMarket')) return respond({ collection: MARKET });
-    if (query.includes('query priceStep')) return respond({ steps: { wethStep: '1000' } });
     if (query.includes('query saleFees')) return respond({ fees: [{ bps: '50' }] });
     if (query.includes('query collectionSales'))
       return respond({
@@ -93,7 +92,6 @@ const history = (): PriceHistory => ({
         { at: new Date('2026-11-04T00:15:00Z'), floorPrice: 12n, bestBid: null },
         { at: new Date('2026-11-04T00:30:00Z'), floorPrice: 14n, bestBid: 13n },
       ],
-      priceStep: 0n,
       saleFeeBps: 0n,
       sales: [],
     },
@@ -124,7 +122,6 @@ describe('recordPriceHistory', () => {
       contractAddress: MARKET.contractData.contractAddress as never,
       seaportConduitKey: '0x00',
       royalties: MARKET.royalties as never,
-      priceStep: 1000n,
       saleFeeBps: 50n,
       sales: [{ at: new Date('2026-11-05T09:00:00Z'), price: 21n, tookAsk: true }],
     });

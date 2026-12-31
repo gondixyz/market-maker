@@ -26,6 +26,7 @@ import type {
   MirrorVenue,
   OwnBid,
 } from '../engine/market';
+import { wethBidStep } from '../engine/priceStep';
 import type { GondiApi } from '../gondi/api';
 import { WETH } from '../gondi/market';
 import {
@@ -57,13 +58,6 @@ const LISTING_DELAY_MS = 120_000;
 const OFF_CHAIN_CANCEL_DELAY_MS = 330_000;
 /** OpenSea's SignedZone: the orders it protects are the ones OpenSea cancels without a transaction. */
 const OPENSEA_SIGNED_ZONE: Address = '0x000056f7000000ece9003ca63978907a00ffd100';
-
-/**
- * OpenSea takes offers only on a 0.01 WETH grid: it refused a 2.3265 WETH offer with "Bids at this
- * price are not allowed. Please place a bid in the nearest allowed increment. 2 decimals allowed".
- * The engine floors a bid onto the step, so an offer never goes above its task's limits.
- */
-export const OPENSEA_PRICE_STEP = 10n ** 16n;
 
 /**
  * The finest step the bot lists on OpenSea at, 0.0001 ETH. OpenSea takes a listing price of at most
@@ -454,7 +448,7 @@ export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
       floorPrice: market.floorPrice,
       bestCompetingBid: levels[0] ?? null,
       competingBidLevels: levels,
-      priceStep: OPENSEA_PRICE_STEP,
+      priceStep: wethBidStep,
       ownBids: [...listed, ...this.unlistedOffers.stillUnlisted(scope.slug, listed, this.now())],
       held: Number(held),
       balance,

@@ -24,7 +24,6 @@ const historyOf = (sales: RecordedSale[] = []): PriceHistory => ({
         floorPrice: eth('10'),
         bestBid: eth('9'),
       })),
-      priceStep: eth('0.01'),
       saleFeeBps: 50n,
       sales,
     },

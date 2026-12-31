@@ -65,10 +65,6 @@ class StubApi {
     };
   }
 
-  async priceStep() {
-    return 1n;
-  }
-
   floorReads: Date[][] = [];
 
   async floorPricesAt({ timestamps }: { timestamps: Date[] }) {

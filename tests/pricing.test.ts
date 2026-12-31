@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
+import { flatPriceStep, wethBidStep } from '../src/engine/priceStep';
 import { ladderPrices, targetBidPrice } from '../src/engine/pricing';
-import { OPENSEA_PRICE_STEP } from '../src/opensea/market';
 import { eth, snapshotOf, taskOf } from './fakeMarket';
 
 describe('targetBidPrice', () => {
@@ -57,9 +57,36 @@ describe('targetBidPrice', () => {
     expect(targetBidPrice(task, snapshotOf())).toBeNull();
   });
 
+  test("outbids by GONDI's step at the bid's price, not a collection-wide step", () => {
+    const task = taskOf({ minPrice: '0.2', maxPrice: '0.5' });
+    const snapshot = snapshotOf({
+      priceStep: wethBidStep,
+      floorPrice: eth('0.3'),
+      bestCompetingBid: eth('0.285'),
+    });
+    expect(targetBidPrice(task, snapshot)).toBe(eth('0.286'));
+  });
+
+  test('outbids a bid just under 1 ETH onto the coarser step above it', () => {
+    const task = taskOf({ minPrice: '0.5', maxPrice: '2' });
+    const snapshot = snapshotOf({ priceStep: wethBidStep, bestCompetingBid: eth('0.999') });
+    expect(targetBidPrice(task, snapshot)).toBe(eth('1'));
+  });
+
+  test("sits one step behind a GONDI bid at that bid's step", () => {
+    const task = taskOf({ minPrice: '0.2', maxPrice: '0.5', behindGondi: { percent: 0.1 } });
+    const snapshot = snapshotOf({
+      priceStep: wethBidStep,
+      floorPrice: eth('0.3'),
+      bestCompetingBid: eth('0.285'),
+      bestCompetingBidOnGondi: true,
+    });
+    expect(targetBidPrice(task, snapshot)).toBe(eth('0.284'));
+  });
+
   test('leaves prices unrounded when the marketplace has no step', () => {
     const task = taskOf({ pricing: { mode: 'fixed', price: '6.123' } });
-    expect(targetBidPrice(task, snapshotOf({ priceStep: 0n }))).toBe(eth('6.123'));
+    expect(targetBidPrice(task, snapshotOf({ priceStep: flatPriceStep(0n) }))).toBe(eth('6.123'));
   });
 
   test('outbids by steps on OpenSea instead of tying the best offer', () => {
@@ -68,7 +95,7 @@ describe('targetBidPrice', () => {
       pricing: { mode: 'outbid', steps: 1 },
       maxItems: 1,
     });
-    const snapshot = snapshotOf({ priceStep: OPENSEA_PRICE_STEP, bestCompetingBid: eth('5.5') });
+    const snapshot = snapshotOf({ priceStep: wethBidStep, bestCompetingBid: eth('5.5') });
     expect(targetBidPrice(task, snapshot)).toBe(eth('5.51'));
   });
 
@@ -81,7 +108,7 @@ describe('targetBidPrice', () => {
       minPrice: '1.5',
       maxPrice: '2.8',
     });
-    const snapshot = snapshotOf({ priceStep: OPENSEA_PRICE_STEP, floorPrice: eth('2.35') });
+    const snapshot = snapshotOf({ priceStep: wethBidStep, floorPrice: eth('2.35') });
     expect(targetBidPrice(task, snapshot)).toBe(eth('2.32'));
   });
 
@@ -95,25 +122,25 @@ describe('targetBidPrice', () => {
     const levels = [eth('8.5'), eth('8.2'), eth('7.9'), eth('7')];
 
     test('bids the price of that level', () => {
-      const snapshot = snapshotOf({ priceStep: OPENSEA_PRICE_STEP, competingBidLevels: levels });
+      const snapshot = snapshotOf({ priceStep: wethBidStep, competingBidLevels: levels });
       expect(targetBidPrice(task, snapshot)).toBe(eth('7.9'));
     });
 
     test('has no price with fewer levels than it names', () => {
       const snapshot = snapshotOf({
-        priceStep: OPENSEA_PRICE_STEP,
+        priceStep: wethBidStep,
         competingBidLevels: levels.slice(0, 2),
       });
       expect(targetBidPrice(task, snapshot)).toBeNull();
     });
 
     test('has no price from a market that does not read the levels', () => {
-      expect(targetBidPrice(task, snapshotOf({ priceStep: OPENSEA_PRICE_STEP }))).toBeNull();
+      expect(targetBidPrice(task, snapshotOf({ priceStep: wethBidStep }))).toBeNull();
     });
 
     test('stays at the minimum when the level sits under it', () => {
       const snapshot = snapshotOf({
-        priceStep: OPENSEA_PRICE_STEP,
+        priceStep: wethBidStep,
         competingBidLevels: [eth('2'), eth('1'), eth('0.5')],
       });
       expect(targetBidPrice(task, snapshot)).toBe(eth('1'));

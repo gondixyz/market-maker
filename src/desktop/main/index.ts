@@ -169,8 +169,7 @@ const main = async () => {
     allowancesOf: (account) => wethAllowances(gondiOf(account)),
     profileOf: (account) => walletProfile(new GondiApi(), account.address),
     pickableCollections: (searchTerm) => pickableCollections(new GondiApi(), { searchTerm }),
-    collectionPricingOf: (slug, venue, trait) =>
-      collectionPricing(new GondiApi(), slug, venue, trait),
+    collectionPricingOf: (slug, trait) => collectionPricing(new GondiApi(), slug, trait),
     collectionTraits: (slug) => collectionTraits(new GondiApi(), slug),
     confirm: async (message) => {
       const { response } = await dialog.showMessageBox(window, {

@@ -10,6 +10,7 @@ import type {
   OwnListing,
   SaleTerms,
 } from '../engine/market';
+import { wethBidStep } from '../engine/priceStep';
 import { type RoundReport, Runner } from '../engine/runner';
 import type { TasksFile } from '../engine/task';
 import { requiredRoyaltyBps } from './market';
@@ -188,7 +189,7 @@ export class BacktestMarket implements Market {
     return {
       floorPrice: sample.floorPrice,
       bestCompetingBid: sample.bestBid,
-      priceStep: collection.priceStep,
+      priceStep: wethBidStep,
       ownBids: this.bids
         .filter((bid) => bid.slug === scope.slug && (bid.active || bid.executions > 0))
         .map(({ slug: _slug, ...bid }) => ({ ...bid })),

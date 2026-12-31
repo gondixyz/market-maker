@@ -88,10 +88,6 @@ const COLLECTION_MARKET_QUERY = `query collectionMarket($slug: String!, $currenc
   }
 }`;
 
-const PRICE_STEP_QUERY = `query priceStep($collectionId: Int!) {
-  steps: getCollectionOfferSteps(collectionId: $collectionId) { wethStep }
-}`;
-
 const NFT_ID_QUERY = `query nftId($slug: String!, $tokenId: BigInt!) {
   nft: getNftBySlugAndTokenId(slug: $slug, tokenId: $tokenId) { id }
 }`;
@@ -260,7 +256,6 @@ const profileResult = z.object({
   ),
 });
 const saleFeesResult = z.object({ fees: z.array(z.object({ bps: amount })) });
-const priceStepResult = z.object({ steps: z.object({ wethStep: amount }) });
 const TRAIT_VALUES_QUERY = `query traitValues($collectionId: Int!, $keys: [String!],
   $searchTerm: String, $after: String) {
   values: listCollectionTraitValues(collectionIds: [$collectionId], key: $keys,
@@ -332,7 +327,7 @@ export type PriceApi = Pick<
 
 /**
  * Reads the market from GONDI's public lending API: the order book, a collection's floor,
- * royalties, contract and price step, and an item's GONDI id. Reads need no sign-in, so they
+ * royalties and contract, and an item's GONDI id. Reads need no sign-in, so they
  * never go through the SDK's session; the SDK is used only to sign, publish and cancel. That holds
  * for the reads the SDK also offers (`Gondi.orders`, `Gondi.collectionMarket`) too: the SDK signs
  * the wallet in before any call, and returns the floor as `{ amount, currency }` rather than the
@@ -407,12 +402,6 @@ export class GondiApi {
       floorPrice: collection.statistics.minAskPrice?.amount ?? null,
       royalties: collection.royalties,
     };
-  }
-
-  /** The price grid WETH bids on the collection must sit on; `0n` when it has none. */
-  async priceStep(collectionId: number): Promise<bigint> {
-    return priceStepResult.parse(await this.query(PRICE_STEP_QUERY, { collectionId })).steps
-      .wethStep;
   }
 
   /**

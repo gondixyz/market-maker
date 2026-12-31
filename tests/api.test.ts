@@ -462,7 +462,7 @@ describe('GondiApi', () => {
     const withErrors = new GondiApi('https://api.test', respond({ errors: [{ message: 'boom' }] }));
     const unavailable = new GondiApi('https://api.test', respond({}, 502));
 
-    await expect(withErrors.priceStep(1)).rejects.toThrow('boom');
-    await expect(unavailable.priceStep(1)).rejects.toThrow('GONDI API answered 502');
+    await expect(withErrors.saleFeeBps(1)).rejects.toThrow('boom');
+    await expect(unavailable.saleFeeBps(1)).rejects.toThrow('GONDI API answered 502');
   });
 });

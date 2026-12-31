@@ -85,13 +85,12 @@ export type ControllerDependencies = {
   /** The picker's collections: the week's most traded, or those `searchTerm` matches. */
   pickableCollections(searchTerm?: string): Promise<CollectionOption[]>;
   /**
-   * The `slug` collection's price step on `venue`, its floor and its top bid (`null` if none,
+   * The price step at the `slug` collection's floor, its floor and its top bid (`null` if none,
    * `undefined` if it could not be read), in wei; with a `trait`, the trait's floor and the top bid
    * an item with it sells into.
    */
   collectionPricingOf(
     slug: string,
-    venue: Venue,
     trait?: Trait,
   ): Promise<{ priceStep: bigint; floor: bigint | null; topBid: bigint | null | undefined }>;
   /** The traits of the collection `slug` names, each value once. */
@@ -477,10 +476,9 @@ export class DesktopController
     return this.dependencies.pickableCollections(query.trim());
   }
 
-  async collectionPricing(slug: string, venue: Venue, trait?: Trait): Promise<CollectionPricing> {
+  async collectionPricing(slug: string, trait?: Trait): Promise<CollectionPricing> {
     const { priceStep, floor, topBid } = await this.dependencies.collectionPricingOf(
       slug.trim(),
-      venue,
       trait,
     );
     return {
