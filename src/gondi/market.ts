@@ -69,7 +69,7 @@ const OWN_LOAN_OFFERS_PAGE = 100;
 const NATIVE_MARKETPLACE = 'MarketPlace.Native';
 
 /** A sale's `MarketPlace.<Name>` as a lowercase name, GONDI's own `Native` as `gondi`. */
-const marketplaceOf = (marketPlace: string) =>
+export const marketplaceOf = (marketPlace: string) =>
   marketPlace === NATIVE_MARKETPLACE
     ? 'gondi'
     : marketPlace.replace(/^MarketPlace\./, '').toLowerCase();

@@ -663,6 +663,18 @@ listing, the cheapest; `loose` counts one within 10%. A listing under the floor 
 further as it sits under it, for the floor sweepers it draws: 8% under the floor, `strict` counts
 a buyer up to 10% over it.
 
+A sale only fills the bot's orders on the marketplace it happened on: a GONDI sale its GONDI bids
+and listings, an OpenSea sale its OpenSea bids and `openSeaListing`s, at their marked up price. A
+sale on any other marketplace fills nothing. Each sale pays the fees of its own marketplace, so
+`record-prices` records both; with `OPENSEA_API_KEY` it reads OpenSea's, and without it estimates
+them as 1% plus the royalties GONDI requires, which is low for a collection whose royalties only
+OpenSea enforces. A history recorded before sales had a marketplace has to be recorded again.
+
+`bidExit` and `resaleBid` sell into the recorded best bid, taken as an OpenSea offer. There is only
+one best bid ratio a day, scaled to the floor, so bids that came and went within the day are
+missing, and gas counts as free. Treat the profit as a way to compare two task files over the same
+history, not as a forecast.
+
 ## Trait bids
 
 A `traitBid` bids on the items of a collection with one trait, on GONDI:
@@ -749,7 +761,8 @@ traits' cheapest listings, so one overpriced listing of a rarely listed trait wo
 
 The trait is looked up by name on every round, so a typo fails the task (`unknown trait
 Background: Blu`) while the other tasks run. A trait bid takes one trait; trait offers on OpenSea
-and bids on a single item come later, and a backtest replays collection bids only.
+and bids on a single item come later. A backtest skips trait bids and names them, since a recorded
+sale does not say its item's traits.
 
 ## OpenSea bids
 

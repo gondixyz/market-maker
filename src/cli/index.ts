@@ -29,7 +29,7 @@ import {
 import { GondiMarket, MULTI_SOURCE_LOAN, WETH } from '../gondi/market';
 import { parsePriceHistory, recordPriceHistory, serializePriceHistory } from '../gondi/replay';
 import { swapUsdcForWeth, USDC_DECIMALS } from '../gondi/swap';
-import { OPENSEA_CONDUIT, OpenSeaMarket } from '../opensea/market';
+import { OPENSEA_CONDUIT, OpenSeaMarket, requiredFeeBps } from '../opensea/market';
 import { setOpenSeaProfile } from '../opensea/profile';
 import { chainFrom, openSeaApiFrom, priceApiFrom, privateKeyFrom } from './environment';
 import { pushMetricsEachRound } from './metrics';
@@ -71,9 +71,10 @@ const USAGE = `Usage:
                                         to backtest
   market-maker backtest <tasks.json> <history.json> [strict|loose]
                                         trade the file's tasks over a recorded history, filling
-                                        orders from its real sales (strict by default; loose
-                                        widens both the bids and the listings they fill), and print
-                                        the profit; with MARKET_MAKER_METRICS_URL, push every
+                                        orders from its real sales on the same marketplace
+                                        (strict by default; loose widens both the bids and the
+                                        listings they fill), and print the profit; trait bids are
+                                        skipped; with MARKET_MAKER_METRICS_URL, push every
                                         round's metrics stamped at its replayed moment
 
 Environment:
@@ -95,8 +96,9 @@ Environment:
   MARKET_MAKER_METRICS_URL       where each round's metrics are POSTed as Prometheus text, such as
                                  VictoriaMetrics' /api/v1/import/prometheus (optional)
   OPENSEA_API_KEY                an OpenSea API key, which tasks with "venue": "opensea" bid
-                                 with, bidExit sells into OpenSea offers with and
-                                 openSeaListing lists held items with (optional)`;
+                                 with, bidExit sells into OpenSea offers with,
+                                 openSeaListing lists held items with and record-prices reads
+                                 OpenSea's fees with (optional)`;
 
 const createGondi = async () =>
   gondiFor(
@@ -218,10 +220,19 @@ const recordPrices = async (tasksPath: string, historyPath: string, days: string
   const slugs = [...new Set(file.tasks.map((task) => task.collection))];
   const dayCount = Number(days ?? DEFAULT_RECORD_DAYS);
   if (!(dayCount > 0)) throw new Error('days must be a positive number');
+  const openSeaApi = openSeaApiFrom(process.env);
+  if (!openSeaApi)
+    console.warn(
+      "warning: without OPENSEA_API_KEY, OpenSea's fees are estimated from GONDI's royalties",
+    );
   const history = await recordPriceHistory({
     api: new GondiApi(process.env.MARKET_MAKER_PRICE_API_URL),
     slugs,
     days: dayCount,
+    readOpenSeaFeeBps:
+      openSeaApi &&
+      (async (contract) =>
+        requiredFeeBps(await openSeaApi.collection(await openSeaApi.collectionSlug(contract)))),
   });
   await writeFile(historyPath, serializePriceHistory(history));
   console.log(`recorded ${slugs.join(', ')} into ${historyPath}`);
@@ -267,6 +278,10 @@ const backtest = async (tasksPath: string, historyPath: string, model: string | 
     onRound: (report, at) => pusher?.push(metricsText(report, at)),
   });
   await pusher?.flush();
+  if (result.skippedTaskIds.length > 0)
+    console.warn(
+      `warning: trait bids are not simulated, skipped ${result.skippedTaskIds.join(', ')}`,
+    );
   const ethUsd = result.report.pnl?.ethUsd ?? history.ethUsdPrice;
   const usdOf = (wei: bigint) => `$${(Number(formatEther(wei)) * ethUsd).toFixed(0)}`;
   for (const { slug, realized, unrealized } of result.report.pnl?.collections ?? []) {

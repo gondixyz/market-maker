@@ -39,6 +39,7 @@ describe('GondiApi', () => {
                   node: {
                     price: '5590000000000000000',
                     timestamp: '2026-11-02T16:52:23+00:00',
+                    marketPlace: 'MarketPlace.OpenSea',
                     originatedFromAsk: false,
                   },
                 },
@@ -64,11 +65,13 @@ describe('GondiApi', () => {
       {
         price: 5590000000000000000n,
         timestamp: new Date('2026-11-02T16:52:23Z'),
+        marketPlace: 'MarketPlace.OpenSea',
         originatedFromAsk: false,
       },
       {
         price: 5590000000000000000n,
         timestamp: new Date('2026-11-02T16:52:23Z'),
+        marketPlace: 'MarketPlace.OpenSea',
         originatedFromAsk: false,
       },
     ]);
@@ -85,6 +88,7 @@ describe('GondiApi', () => {
     const node = (originatedFromAsk: boolean | null) => ({
       price: '5590000000000000000',
       timestamp: '2026-10-25T16:52:23+00:00',
+      marketPlace: 'MarketPlace.Native',
       originatedFromAsk,
     });
     const post = respond({
