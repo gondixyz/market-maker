@@ -188,12 +188,14 @@ export class BacktestMarket implements Market {
     const sample = sampleAt(collection, this.now);
     return {
       floorPrice: sample.floorPrice,
+      collectionFloorPrice: sample.floorPrice,
       bestCompetingBid: sample.bestBid,
       priceStep: wethBidStep,
       ownBids: this.bids
         .filter((bid) => bid.slug === scope.slug && (bid.active || bid.executions > 0))
         .map(({ slug: _slug, ...bid }) => ({ ...bid })),
       held: this.heldOf(scope.slug).size,
+      heldInCollection: this.heldOf(scope.slug).size,
       balance: 2n ** 128n,
       allowance: 2n ** 128n,
     };

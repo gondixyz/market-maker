@@ -5,9 +5,9 @@ import { VENUES } from './market';
 
 /**
  * The most tasks one file runs: room for a GONDI bid, an OpenSea bid and a listing on each of 32
- * collections.
+ * collections, and ten trait bids on each of 16 of them.
  */
-export const MAX_TASKS = 96;
+export const MAX_TASKS = 256;
 
 /** The most offers one bid task's `ladder` keeps live. */
 export const MAX_LADDER_OFFERS = 10;
@@ -243,6 +243,19 @@ const task = z
       kind: z.literal('traitBid'),
       /** The trait as the collection's metadata names it, matched exactly. */
       trait,
+      /**
+       * Bid only while the wallet holds fewer than this many items of the collection, with the
+       * trait or not: `maxItems` counts the trait's alone, so many trait bids on one collection
+       * would each buy their own. Needs `maxItems`, as the cap pauses the task rather than halting
+       * it. Off when omitted.
+       */
+      maxCollectionItems: z.number().int().positive().optional(),
+      /**
+       * Never bid above this share of the collection's floor, and do not bid without one: for a
+       * trait that sells at the collection's price, whose own cheapest listing can sit well above
+       * what the item would sell for. Off when omitted.
+       */
+      maxCollectionFloorPercent: z.number().positive().max(100).optional(),
     }),
     /**
      * A listing of one item the wallet owns or, without `tokenId`, of every item of the collection
@@ -410,6 +423,13 @@ const task = z
     message: 'loanOffer lends against the inventory, so it takes a listing without tokenId',
     path: ['loanOffer'],
   })
+  .refine(
+    (task) =>
+      task.kind !== 'traitBid' ||
+      task.maxCollectionItems === undefined ||
+      task.maxItems !== undefined,
+    { message: 'maxCollectionItems needs maxItems', path: ['maxCollectionItems'] },
+  )
   .refine((task) => task.kind !== 'traitBid' || task.venue === 'gondi', {
     message: 'trait bids are posted on GONDI only for now',
     path: ['venue'],

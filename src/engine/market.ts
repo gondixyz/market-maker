@@ -55,6 +55,8 @@ export type BidSnapshot = {
    * `null` when nothing is listed.
    */
   floorPrice: bigint | null;
+  /** The cheapest active listing of the collection, with the bid's trait or not; `null` with none. */
+  collectionFloorPrice: bigint | null;
   /**
    * The best bid another wallet makes that a seller of an item the bid can fill with would take
    * instead: a collection bid's competes with the collection bids, a trait bid's with the bids on
@@ -74,6 +76,8 @@ export type BidSnapshot = {
   ownBids: OwnBid[];
   /** How many items the bid can fill with the wallet holds now. */
   held: number;
+  /** How many items of the collection the wallet holds, with the bid's trait or not. */
+  heldInCollection: number;
   balance: bigint;
   allowance: bigint;
 };

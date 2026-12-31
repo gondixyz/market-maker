@@ -260,6 +260,19 @@ const closedReadStart = (read: ClosedBidsRead) =>
     ),
   );
 
+/** The read of `key` under way in `reads`, or a new one from `start`, dropped once it settles. */
+const shared = <Key, Value>(
+  reads: Map<Key, Promise<Value>>,
+  key: Key,
+  start: () => Promise<Value>,
+): Promise<Value> => {
+  const pending = reads.get(key);
+  if (pending) return pending;
+  const read = start().finally(() => reads.delete(key));
+  reads.set(key, read);
+  return read;
+};
+
 /**
  * The engine's market on GONDI, through the `gondi` SDK. Bids are WETH collection bids on GONDI's
  * own order book; competing bids are read from every marketplace GONDI indexes, since a seller
@@ -300,6 +313,10 @@ export class GondiMarket implements Market, LoanVenue {
   private readonly traitIds = new Map<string, number>();
   /** The `heldNfts` reads under way, by collection. */
   private readonly heldNftsReads = new Map<string, Promise<HeldNft[]>>();
+  /** The `collectionMarket` reads of a bid's snapshot under way, by collection. */
+  private readonly marketReads = new Map<string, Promise<CollectionMarket>>();
+  /** The reads of a collection's best competing collection bid under way, by its id. */
+  private readonly bestCollectionBidReads = new Map<number, Promise<ApiOrder[]>>();
   private readonly closedBidsReads = new Map<string, ClosedBidsRead>();
 
   /**
@@ -401,11 +418,14 @@ export class GondiMarket implements Market, LoanVenue {
     }
   }
 
+  /**
+   * Snapshots of one collection asked for at once, as the runner asks for its trait bids, share the
+   * reads that are the collection's: its market, its best competing bid and the items held.
+   */
   async snapshot(scope: BidScope, since: Date): Promise<BidSnapshot> {
-    const market = await this.api.collectionMarket({
-      slug: scope.slug,
-      currencies: [zeroAddress, WETH],
-    });
+    const market = await shared(this.marketReads, scope.slug, () =>
+      this.api.collectionMarket({ slug: scope.slug, currencies: [zeroAddress, WETH] }),
+    );
     this.collectionIds.set(scope.slug, market.collectionId);
     this.bidRoyalties.set(scope.slug, market.royalties);
     const prices = await this.priceMarket(scope.slug, market);
@@ -425,12 +445,13 @@ export class GondiMarket implements Market, LoanVenue {
     return {
       actionsEnabled: market.actionsEnabled,
       floorPrice: priceBook.floorPrice,
+      collectionFloorPrice: prices.floorPrice,
       bestCompetingBid: competing.levels[0] ?? null,
       bestCompetingBidOnGondi: competing.bestOnGondi,
       competingBidLevels: competing.levels,
       ownBids,
       priceStep: wethBidStep,
-      held,
+      ...held,
       balance,
       allowance,
     };
@@ -520,13 +541,7 @@ export class GondiMarket implements Market, LoanVenue {
 
   /** The wallet's items of the collection; reads asked for while one is under way share it. */
   private heldNfts(slug: string): Promise<HeldNft[]> {
-    const pending = this.heldNftsReads.get(slug);
-    if (pending) return pending;
-    const read = this.api
-      .heldNfts({ slug, owner: this.account })
-      .finally(() => this.heldNftsReads.delete(slug));
-    this.heldNftsReads.set(slug, read);
-    return read;
+    return shared(this.heldNftsReads, slug, () => this.api.heldNfts({ slug, owner: this.account }));
   }
 
   async listingMarket(slug: string): Promise<ListingMarket> {
@@ -932,20 +947,27 @@ export class GondiMarket implements Market, LoanVenue {
   }
 
   /**
-   * How many items the bid on `scope` can fill with the wallet holds: of the collection on-chain,
-   * at once after a fill. With a trait, the items the API's owners index shows with it, plus every
-   * item the wallet holds on-chain that the index, trailing a fill by up to a minute, does not show
-   * yet: one of those may be the fill, so it counts as having the trait until the index says.
+   * How many items the wallet holds of the collection (`heldInCollection`), on-chain, so at once
+   * after a fill, and how many of them the bid on `scope` can fill with (`held`). With a trait, the
+   * items the API's owners index shows with it, plus every item the wallet holds on-chain that the
+   * index, trailing a fill by up to a minute, does not show yet: one of those may be the fill, so
+   * it counts as having the trait until the index says.
    */
   private async held(scope: BidScope, contractAddress: Address) {
-    if (scope.kind === 'collection') return this.balanceOf(contractAddress);
+    if (scope.kind === 'collection') {
+      const heldInCollection = await this.balanceOf(contractAddress);
+      return { held: heldInCollection, heldInCollection };
+    }
     const { slug, trait } = scope;
     const [items, balance] = await Promise.all([
-      this.api.heldNfts({ slug, owner: this.account }),
+      this.heldNfts(slug),
       this.balanceOf(contractAddress),
     ]);
     const withTrait = items.filter((item) => hasTrait(item, trait)).length;
-    return withTrait + Math.max(0, balance - items.length);
+    return {
+      held: withTrait + Math.max(0, balance - items.length),
+      heldInCollection: balance,
+    };
   }
 
   /** How many of the collection's items the wallet holds, read on-chain. */
@@ -981,7 +1003,14 @@ export class GondiMarket implements Market, LoanVenue {
    * distinct prices, ends, or `MAX_BOOK_PAGES` pages are read. Fewer levels than asked leave
    * `level` pricing without a price, so a book cut short waits rather than bids too high.
    */
-  private async bookOrders(book: BookFilter, levels: number) {
+  private bookOrders(book: BookFilter, levels: number) {
+    const [collectionId] = book.collections ?? [];
+    return levels === 1 && collectionId !== undefined
+      ? shared(this.bestCollectionBidReads, collectionId, () => this.readBookOrders(book, levels))
+      : this.readBookOrders(book, levels);
+  }
+
+  private async readBookOrders(book: BookFilter, levels: number) {
     const orders: ApiOrder[] = [];
     let after: string | undefined;
     for (let page = 0; page < MAX_BOOK_PAGES; page += 1) {

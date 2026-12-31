@@ -49,10 +49,11 @@ const ruleBidPrice = (rule: PricingRule, snapshot: BidSnapshot, minPrice: bigint
 };
 
 /**
- * The most the task may bid: `maxPrice`, or less under `maxFloorPercent` of the floor, under its
+ * The most the task may bid: `maxPrice`, or less under `maxFloorPercent` of the floor, under a trait
+ * bid's `maxCollectionFloorPercent` of the collection's floor, under its
  * `reference`'s `belowPercent` below `referencePrice`, and, with `behindGondi`, under a best
- * competing bid on GONDI by its `percent` and at least one price step. `null` when
- * `maxFloorPercent` is set and there is no floor to measure it against.
+ * competing bid on GONDI by its `percent` and at least one price step. `null` when either share is
+ * set and there is no floor to measure it against.
  */
 const bidCeiling = (task: BidTask, snapshot: BidSnapshot, referencePrice: bigint | null) => {
   const { floorPrice, bestCompetingBid, priceStep } = snapshot;
@@ -60,6 +61,10 @@ const bidCeiling = (task: BidTask, snapshot: BidSnapshot, referencePrice: bigint
   const caps = [task.maxPrice];
   if (task.maxFloorPercent !== undefined && floorPrice !== null) {
     caps.push(percentOf(floorPrice, task.maxFloorPercent));
+  }
+  if (task.kind === 'traitBid' && task.maxCollectionFloorPercent !== undefined) {
+    if (snapshot.collectionFloorPrice === null) return null;
+    caps.push(percentOf(snapshot.collectionFloorPrice, task.maxCollectionFloorPercent));
   }
   if (task.reference && referencePrice !== null) {
     caps.push(belowBy(referencePrice, task.reference.belowPercent));

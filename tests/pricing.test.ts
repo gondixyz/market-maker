@@ -168,6 +168,29 @@ describe('targetBidPrice', () => {
     });
   });
 
+  describe("with a trait bid's maxCollectionFloorPercent", () => {
+    const task = taskOf({
+      kind: 'traitBid',
+      trait: { type: 'Background', value: 'Blue' },
+      maxPrice: '20',
+      maxFloorPercent: 98,
+      maxCollectionFloorPercent: 98,
+    });
+
+    test("stops at the collection's share when the trait's only listing is overpriced", () => {
+      const snapshot = snapshotOf({
+        floorPrice: eth('15'),
+        collectionFloorPrice: eth('10'),
+        bestCompetingBid: eth('12'),
+      });
+      expect(targetBidPrice(task, snapshot)).toBe(eth('9.8'));
+    });
+
+    test('does not bid without a collection floor', () => {
+      expect(targetBidPrice(task, snapshotOf({ collectionFloorPrice: null }))).toBeNull();
+    });
+  });
+
   describe('with maxFloorPercent', () => {
     const task = taskOf({ pricing: { mode: 'outbid', percent: 0.5 }, maxFloorPercent: 80 });
 

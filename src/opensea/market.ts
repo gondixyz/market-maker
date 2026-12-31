@@ -442,11 +442,13 @@ export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
     return {
       actionsEnabled: market.actionsEnabled,
       floorPrice: market.floorPrice,
+      collectionFloorPrice: market.floorPrice,
       bestCompetingBid: levels[0] ?? null,
       competingBidLevels: levels,
       priceStep: wethBidStep,
       ownBids: [...listed, ...this.unlistedOffers.stillUnlisted(scope.slug, listed, this.now())],
       held: Number(held),
+      heldInCollection: Number(held),
       balance,
       allowance,
     };
