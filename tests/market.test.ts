@@ -39,6 +39,8 @@ class StubApi {
   closed: ApiOrder[] = [];
   /** The other wallets' collection bids. */
   competing: ApiOrder[] = [];
+  /** Asks reserved for one wallet, which a read without a `taker` lists before every other. */
+  reservedAsks: ApiOrder[] = [];
   /** The other wallets' bids on the trait. */
   competingOnTrait: ApiOrder[] = [];
   closedPagesRead = 0;
@@ -103,15 +105,25 @@ class StubApi {
     return this.heldItems;
   }
 
+  private reservedFor(filter: OrdersFilter) {
+    return filter.side === 'ASK' && filter.taker === undefined ? this.reservedAsks : [];
+  }
+
   async orders(filter: OrdersFilter) {
     if (filter.marketplaces && !filter.makers) {
       this.gondiBookReads.push(filter);
-      return { orders: this.gondiBook[filter.side], nextCursor: null };
+      return {
+        orders: [...this.reservedFor(filter), ...this.gondiBook[filter.side]],
+        nextCursor: null,
+      };
     }
     if (filter.makers) this.ownReads.push(filter);
     if (filter.excludeMakers) {
       this.competingReads.push(filter);
-      const book = filter.traits ? this.competingOnTrait : this.competing;
+      const book = [
+        ...this.reservedFor(filter),
+        ...(filter.traits ? this.competingOnTrait : this.competing),
+      ];
       const start = Number(filter.after ?? 0);
       const end = start + (filter.limit ?? book.length);
       return {
@@ -595,6 +607,19 @@ describe('GondiMarket.listingMarket', () => {
     expect(book.bestCompetingBid).toBe(5n);
     expect(priceApi.competingReads.map((filter) => filter.side).sort()).toEqual(['ASK', 'BID']);
   });
+
+  test('leaves out a cheaper listing reserved for one wallet', async () => {
+    const api = new StubApi();
+    api.reservedAsks = [bid(3, 1, { price: eth('2.2'), isAsk: true })];
+    api.competing = [bid(4, 1, { price: eth('2.32'), isAsk: true })];
+
+    const book = await new GondiMarket(
+      { ...gondi, isApprovedNFTForAll: async () => true } as unknown as Gondi,
+      api as unknown as GondiApi,
+    ).listingMarket('pudgypenguins');
+
+    expect(book.lowestCompetingAsk).toBe(eth('2.32'));
+  });
 });
 
 describe('GondiMarket best price venues', () => {
@@ -638,6 +663,7 @@ describe('GondiMarket top of book', () => {
   test("takes each side's best live GONDI order, the wallet's own included", async () => {
     const api = new StubApi();
     const expired = { expiration: new Date(Date.now() - MINUTE) };
+    api.reservedAsks = [bid(5, 1, { price: eth('2.45'), isAsk: true })];
     api.gondiBook = {
       BID: [bid(1, 1, { price: eth('3'), ...expired }), bid(2, 1, { price: eth('2.4') })],
       ASK: [

@@ -17,6 +17,11 @@ export type OrdersFilter = {
   nfts?: { collectionId: number; nftId: number }[];
   makers?: Address[];
   excludeMakers?: Address[];
+  /**
+   * The wallet the orders are reserved for, the zero address for the ones any wallet can fill;
+   * every order when left out, the reserved ones included.
+   */
+  taker?: Address;
   currencies?: Address[];
   /** The marketplaces the orders were made on; every marketplace when left out. */
   marketplaces?: 'NATIVE'[];
@@ -66,12 +71,13 @@ const ORDER_FIELDS = `
   ... on SetBidOrder { collectionId }`;
 
 const ORDERS_QUERY = `query orders($side: OrderSide, $collectionIds: [Int!], $traitIds: [Int!],
-  $nfts: [OrderForNft!], $maker: [Address!], $excludeMaker: [Address!], $currencyAddresses: [Address!],
-  $marketplaces: [MarketPlaceType!], $statuses: [OrderStatusType!], $matchMode: OrderMatchMode!,
-  $orderTypes: [CollectionOrderType!], $sortBy: [OrderSortInput!], $first: Int, $after: String) {
+  $nfts: [OrderForNft!], $maker: [Address!], $excludeMaker: [Address!], $taker: Address,
+  $currencyAddresses: [Address!], $marketplaces: [MarketPlaceType!], $statuses: [OrderStatusType!],
+  $matchMode: OrderMatchMode!, $orderTypes: [CollectionOrderType!], $sortBy: [OrderSortInput!],
+  $first: Int, $after: String) {
   result: listOrdersV2(side: $side, collectionIds: $collectionIds, traitIds: $traitIds, nfts: $nfts,
-    maker: $maker, excludeMaker: $excludeMaker, currencyAddresses: $currencyAddresses,
-    marketplaces: $marketplaces, statuses: $statuses, matchMode: $matchMode, orderTypes: $orderTypes,
+    maker: $maker, excludeMaker: $excludeMaker, taker: $taker,
+    currencyAddresses: $currencyAddresses, marketplaces: $marketplaces, statuses: $statuses, matchMode: $matchMode, orderTypes: $orderTypes,
     sortBy: $sortBy, first: $first, after: $after) {
     edges { node { ${ORDER_FIELDS} } }
     pageInfo { hasNextPage endCursor }
@@ -720,6 +726,7 @@ export class GondiApi {
         nfts: filter.nfts,
         maker: filter.makers,
         excludeMaker: filter.excludeMakers,
+        taker: filter.taker,
         currencyAddresses: filter.currencies,
         marketplaces: filter.marketplaces,
         statuses: filter.statuses ?? ['Active'],

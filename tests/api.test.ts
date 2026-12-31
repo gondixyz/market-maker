@@ -177,6 +177,21 @@ describe('GondiApi', () => {
     expect(body.variables).toMatchObject({ marketplaces: ['NATIVE'] });
   });
 
+  test('sends the taker the filter names', async () => {
+    const post = respond({ data: { result: { edges: [], pageInfo: LAST_PAGE } } });
+    const taker = '0x0000000000000000000000000000000000000000';
+
+    await new GondiApi('https://api.test', post).orders({ side: 'ASK', taker });
+
+    const [, init] = (post as unknown as ReturnType<typeof mock>).mock.calls[0] as [
+      string,
+      RequestInit,
+    ];
+    const body = JSON.parse(init.body as string);
+    expect(body.query).toContain('taker: $taker');
+    expect(body.variables).toMatchObject({ taker });
+  });
+
   test('reads a collection market with a null floor', async () => {
     const api = new GondiApi(
       'https://api.test',
