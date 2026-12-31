@@ -182,15 +182,24 @@ const bidFields = {
    */
   maxHeldValue: ether.optional(),
   /**
-   * Keep `offers` offers live instead of one: the top one at the `pricing` price, the others on
-   * the next multiples of `spacing` ETH below it, none under `minPrice`. They share the top
-   * offer's WETH, so `exposureLimit` counts the task as its top offer alone.
+   * Keep `offers` offers live instead of one: the top one at the `pricing` price, the others
+   * either on the next multiples of `spacing` ETH below it or, with `gapLevels`, on consecutive
+   * levels of the price grid from at least `gapLevels` levels below it; none under `minPrice`.
+   * They share the top offer's WETH, so `exposureLimit` counts the task as its top offer alone.
    */
   ladder: z
-    .object({
-      offers: z.number().int().positive().max(MAX_LADDER_OFFERS),
-      spacing: ether.refine((spacing) => spacing > 0n, 'spacing must be above zero'),
-    })
+    .union([
+      z.object({
+        offers: z.number().int().positive().max(MAX_LADDER_OFFERS),
+        spacing: ether.refine((spacing) => spacing > 0n, 'spacing must be above zero'),
+        gapLevels: z.never().optional(),
+      }),
+      z.object({
+        offers: z.number().int().positive().max(MAX_LADDER_OFFERS),
+        gapLevels: z.number().int().positive().max(100),
+        spacing: z.never().optional(),
+      }),
+    ])
     .optional(),
   /**
    * While the task would wait on `maxItems`, `maxHeldValue` or `exposureLimit`, keep one offer for

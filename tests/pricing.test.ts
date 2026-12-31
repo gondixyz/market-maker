@@ -277,3 +277,39 @@ describe('ladderPrices', () => {
     expect(ladderPrices(task, snapshotOf())).toEqual([eth('8.01'), eth('8'), eth('7.99')]);
   });
 });
+
+describe('ladderPrices on grid levels', () => {
+  const argonauts = (price: string, overrides: object = {}) =>
+    taskOf({
+      ladder: { offers: 6, gapLevels: 5 },
+      pricing: { mode: 'fixed', price },
+      minPrice: '0.2',
+      maxPrice: '1.5',
+      ...overrides,
+    });
+  const grid = snapshotOf({ priceStep: wethBidStep });
+
+  test('puts the lower offers on consecutive levels from the gap below the top', () => {
+    expect(ladderPrices(argonauts('0.41'), grid)).toEqual(
+      ['0.41', '0.405', '0.404', '0.403', '0.402', '0.401'].map(eth),
+    );
+  });
+
+  test('keeps the lower offers where they are while the top moves within the gap', () => {
+    const lower = (price: string) => ladderPrices(argonauts(price), grid).slice(1);
+    expect(lower('0.414')).toEqual(lower('0.41'));
+    expect(lower('0.415')).not.toEqual(lower('0.41'));
+  });
+
+  test('steps across a tier of the grid', () => {
+    expect(ladderPrices(argonauts('1.02'), grid)).toEqual(
+      ['1.02', '0.995', '0.994', '0.993', '0.992', '0.991'].map(eth),
+    );
+  });
+
+  test('drops the offers under minPrice', () => {
+    expect(ladderPrices(argonauts('0.41', { minPrice: '0.403' }), grid)).toEqual(
+      ['0.41', '0.405', '0.404', '0.403'].map(eth),
+    );
+  });
+});
