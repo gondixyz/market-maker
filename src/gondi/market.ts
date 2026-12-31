@@ -26,6 +26,7 @@ import type {
   OwnListing,
   OwnLoanOffer,
   SaleTerms,
+  TopOfBook,
   Trait,
   TraitListing,
 } from '../engine/market';
@@ -598,6 +599,38 @@ export class GondiMarket implements Market, LoanVenue {
       venue: 'gondi',
       netPrice: best.price - (best.price * feeBps) / BPS,
     };
+  }
+
+  /**
+   * The best live WETH collection bid and the cheapest live listing on GONDI's own book, the
+   * wallet's included, read from the API the bot trades on. Orders indexed from other marketplaces
+   * are left out, and so are orders past their expiration, which the API can still report active,
+   * so a side reads one page and takes its best live order.
+   */
+  async topOfBook(slug: string): Promise<TopOfBook> {
+    const collectionId = await this.collectionId(slug);
+    const now = Date.now();
+    const book = { marketplaces: ['NATIVE'], limit: BOOK_PAGE } satisfies Partial<OrdersFilter>;
+    const [bids, asks] = await Promise.all([
+      this.api.orders({
+        ...book,
+        side: 'BID',
+        ...collectionBook(collectionId),
+        currencies: [WETH],
+        sortBy: [{ field: 'PRICE', order: 'DESC' }],
+      }),
+      this.api.orders({
+        ...book,
+        side: 'ASK',
+        collections: [collectionId],
+        orderTypes: ['SINGLE_NFT'],
+        currencies: [zeroAddress, WETH],
+        sortBy: [{ field: 'PRICE', order: 'ASC' }],
+      }),
+    ]);
+    const bestLive = ({ orders }: { orders: ApiOrder[] }) =>
+      orders.find((order) => order.expiration.getTime() > now)?.price ?? null;
+    return { bestBid: bestLive(bids), bestAsk: bestLive(asks) };
   }
 
   async gasPrice() {

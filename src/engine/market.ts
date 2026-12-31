@@ -85,6 +85,12 @@ export type OwnListing = {
   active: boolean;
 };
 
+/**
+ * The best bid and the cheapest listing on the market's own book, whoever made them, the wallet
+ * included: what a trader on the marketplace sees. `null` on a side with no live order.
+ */
+export type TopOfBook = { bestBid: bigint | null; bestAsk: bigint | null };
+
 /** The collection's side of a listing decision: the same for every item, so read once a round. */
 export type ListingMarket = {
   /** The cheapest active listing of another item in the collection, or `null` when there is none. */
@@ -277,6 +283,11 @@ export interface Market extends ExitVenue {
    * against the whole collection.
    */
   traitListing?(slug: string, trait: Trait): Promise<TraitListing>;
+  /**
+   * The collection's top of book on the market's own book, for the dashboards; unset when the
+   * market cannot tell, as in a backtest. The engine never prices from it.
+   */
+  topOfBook?(slug: string): Promise<TopOfBook>;
   /** Reads one item of the collection; call `listingMarket` for the collection first. */
   itemListing(scope: ListingScope, since: Date): Promise<ItemListing>;
   /** Lists the item. There is no listing cancel: one costs a transaction, so it is never automatic. */

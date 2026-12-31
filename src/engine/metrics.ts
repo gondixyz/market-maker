@@ -2,7 +2,7 @@ import { formatEther } from 'viem';
 
 import type { Fill } from './market';
 import type { CollectionLoss } from './pnl';
-import type { RoundReport, TaskReport } from './runner';
+import type { CollectionTopOfBook, RoundReport, TaskReport } from './runner';
 
 type Labels = Record<string, string>;
 
@@ -43,6 +43,16 @@ const perTask = (
   report.tasks.flatMap((task) => {
     const value = select(task);
     return value === undefined ? [] : [{ labels: taskLabels(task), value }];
+  });
+
+/** One sample per collection whose top of book has the side `select` picks, in ETH. */
+const topOfBookSamples = (
+  { topOfBook }: RoundReport,
+  select: (book: CollectionTopOfBook) => bigint | null,
+): Metric['samples'] =>
+  topOfBook.flatMap((book) => {
+    const price = select(book);
+    return price === null ? [] : [{ labels: { collection: book.collection }, value: toEth(price) }];
   });
 
 /** Each collection's loss and caps of `lossLimits.perCollection`, per window, in ETH. */
@@ -158,6 +168,7 @@ const orderMetrics = (report: RoundReport): Metric[] => {
       labels: {
         ...taskLabels(task),
         side: order.side,
+        venue: order.venue,
         token_id: order.tokenId?.toString() ?? '',
         order_id: order.id,
       },
@@ -377,6 +388,16 @@ const metricsOf = (report: RoundReport): Metric[] => [
     samples: perTask(report, ({ lowestCompetingAsk }) =>
       lowestCompetingAsk === null ? undefined : toEth(lowestCompetingAsk),
     ),
+  },
+  {
+    name: 'market_maker_gondi_best_bid_eth',
+    help: "The collection's best live collection bid on GONDI, whoever made it, the wallet's included, in WETH.",
+    samples: topOfBookSamples(report, ({ bestBid }) => bestBid),
+  },
+  {
+    name: 'market_maker_gondi_best_ask_eth',
+    help: "The collection's cheapest live listing on GONDI, whoever made it, the wallet's included, in ETH.",
+    samples: topOfBookSamples(report, ({ bestAsk }) => bestAsk),
   },
   ...orderMetrics(report),
   ...lossMetrics(report),
