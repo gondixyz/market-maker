@@ -1,7 +1,7 @@
 import { formatEther } from 'viem';
 
 import type { Fill } from './market';
-import type { CollectionLoss } from './pnl';
+import { type CollectionLoss, itemKey } from './pnl';
 import type { CollectionTopOfBook, LiveOrder, RoundReport, TaskReport } from './runner';
 
 type Labels = Record<string, string>;
@@ -166,6 +166,14 @@ const pnlMetrics = ({ pnl }: RoundReport): Metric[] => {
         averageCost === null ? [] : [{ labels: { collection: slug }, value: toEth(averageCost) }],
       ),
     },
+    {
+      name: 'market_maker_invested_eth',
+      help: 'What the items bought since lossLimits.since and still held cost, in ETH.',
+      samples: pnl.collections.map(({ slug, invested }) => ({
+        labels: { collection: slug },
+        value: toEth(invested),
+      })),
+    },
   ];
 };
 
@@ -277,9 +285,27 @@ const counterpartyMetric = (fills: Fill[], kinds: Map<Fill, CounterpartyKind>): 
   ),
 });
 
+/** What identifies a sale among the fills and the P&L's sales: its item and when it sold. */
+const saleKey = (sale: Pick<Fill, 'slug' | 'tokenId' | 'timestamp'>) =>
+  `${itemKey(sale)}@${sale.timestamp.getTime()}`;
+
 const fillMetrics = (report: RoundReport): Metric[] => {
   if (!report.lossLimits) return [];
   const kinds = counterpartyKinds(report.fills);
+  const labelsOf = (fill: Fill): Labels => ({
+    collection: fill.slug,
+    side: fill.side,
+    token_id: fill.tokenId.toString(),
+    filled_at: fill.timestamp.toISOString(),
+    marketplace: fill.marketplace ?? '',
+    wallet: fill.counterparty?.toLowerCase() ?? '',
+    counterparty: kinds.get(fill) ?? '',
+  });
+  const profits = new Map(report.pnl?.sales.map((sale) => [saleKey(sale), sale]));
+  const sales = report.fills.flatMap((fill) => {
+    const sale = fill.side === 'sell' ? profits.get(saleKey(fill)) : undefined;
+    return sale ? [{ labels: labelsOf(fill), sale }] : [];
+  });
   const totals = new Map<string, { labels: Labels; count: number; volume: bigint }>();
   for (const fill of report.fills) {
     const key = `${fill.slug}#${fill.side}`;
@@ -306,18 +332,17 @@ const fillMetrics = (report: RoundReport): Metric[] => {
     {
       name: 'market_maker_fill_price_eth',
       help: 'What each of those fills paid, in ETH, before royalties and fees, labelled with when, where and with which wallet it filled.',
-      samples: report.fills.map((fill) => ({
-        labels: {
-          collection: fill.slug,
-          side: fill.side,
-          token_id: fill.tokenId.toString(),
-          filled_at: fill.timestamp.toISOString(),
-          marketplace: fill.marketplace ?? '',
-          wallet: fill.counterparty?.toLowerCase() ?? '',
-          counterparty: kinds.get(fill) ?? '',
-        },
-        value: toEth(fill.price),
-      })),
+      samples: report.fills.map((fill) => ({ labels: labelsOf(fill), value: toEth(fill.price) })),
+    },
+    {
+      name: 'market_maker_fill_entry_price_eth',
+      help: 'What the wallet paid for the item each sale sold, in ETH, with the labels of its market_maker_fill_price_eth; absent for a buy and for an item not bought since lossLimits.since.',
+      samples: sales.map(({ labels, sale }) => ({ labels, value: toEth(sale.cost) })),
+    },
+    {
+      name: 'market_maker_fill_profit_eth',
+      help: 'What each of those sales made over its entry price, net of royalties and fees, in ETH.',
+      samples: sales.map(({ labels, sale }) => ({ labels, value: toEth(sale.profit) })),
     },
     counterpartyMetric(report.fills, kinds),
   ];

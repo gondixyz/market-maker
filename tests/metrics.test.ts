@@ -261,6 +261,36 @@ describe('metricsText', () => {
     expect(lines).toContain('market_maker_realized_pnl_usd{collection="pudgypenguins"} 2900');
     expect(lines).toContain('market_maker_unrealized_pnl_usd{collection="pudgypenguins"} -3100');
     expect(lines).toContain('market_maker_average_cost_eth{collection="pudgypenguins"} 11');
+    expect(lines).toContain('market_maker_invested_eth{collection="pudgypenguins"} 11');
+  });
+
+  test("reports a sale's entry price and profit, net of fees, and neither without its buy", async () => {
+    const market = new FakeMarket();
+    const minute = (offset: number) => new Date(NOW.getTime() - 60_000 * (60 - offset));
+    market.tradeHistory = [
+      { slug: 'pudgypenguins', tokenId: 1n, side: 'buy', price: eth('8'), timestamp: minute(1) },
+      { slug: 'pudgypenguins', tokenId: 1n, side: 'sell', price: eth('10'), timestamp: minute(2) },
+      { slug: 'pudgypenguins', tokenId: 1n, side: 'buy', price: eth('9'), timestamp: minute(3) },
+      { slug: 'pudgypenguins', tokenId: 1n, side: 'sell', price: eth('8'), timestamp: minute(4) },
+      { slug: 'pudgypenguins', tokenId: 2n, side: 'sell', price: eth('10'), timestamp: minute(5) },
+    ];
+    const runner = new Runner(market, tasksFileOf([bidTask], LOSS_LIMITS), NOW, () => NOW);
+    const reports: RoundReport[] = [];
+    runner.on('round', (report) => reports.push(report));
+    await runner.round();
+    const lines = linesOf(metricsText(reports[0]));
+
+    const soldAt = (time: string) =>
+      `{collection="pudgypenguins",side="sell",token_id="1",filled_at="2029-12-31T${time}:00.000Z",marketplace="",wallet="",counterparty=""}`;
+    const matching = (name: string) => lines.filter((line) => line.startsWith(`${name}{`));
+    expect(matching('market_maker_fill_entry_price_eth')).toEqual([
+      `market_maker_fill_entry_price_eth${soldAt('23:02')} 8`,
+      `market_maker_fill_entry_price_eth${soldAt('23:04')} 9`,
+    ]);
+    expect(matching('market_maker_fill_profit_eth')).toEqual([
+      `market_maker_fill_profit_eth${soldAt('23:02')} 1.45`,
+      `market_maker_fill_profit_eth${soldAt('23:04')} -1.44`,
+    ]);
   });
 
   test('tells new counterparties from returning ones across collections and sides', async () => {
