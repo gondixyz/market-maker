@@ -184,6 +184,7 @@ describe('GondiApi', () => {
         data: {
           collection: {
             id: '2173',
+            actionsEnabled: false,
             seaportConduitKey: '0x00',
             contractData: { contractAddress: '0xbd3531da5cf5857e7cfaa92426877b022e612cf8' },
             royalties: [],
@@ -195,6 +196,7 @@ describe('GondiApi', () => {
 
     expect(await api.collectionMarket({ slug: 'pudgypenguins' })).toMatchObject({
       collectionId: 2173,
+      actionsEnabled: false,
       floorPrice: null,
     });
   });

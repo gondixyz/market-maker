@@ -440,6 +440,7 @@ export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
     const levels = competingBidLevels(offers, this.account);
     const listed = ownOffers.map(toOwnBid);
     return {
+      actionsEnabled: market.actionsEnabled,
       floorPrice: market.floorPrice,
       bestCompetingBid: levels[0] ?? null,
       competingBidLevels: levels,

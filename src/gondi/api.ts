@@ -80,7 +80,7 @@ const ORDERS_QUERY = `query orders($side: OrderSide, $collectionIds: [Int!], $tr
 
 const COLLECTION_MARKET_QUERY = `query collectionMarket($slug: String!, $currencyAddresses: [Address!]) {
   collection: getCollectionBySlug(slug: $slug) {
-    id seaportConduitKey contractData { contractAddress }
+    id actionsEnabled seaportConduitKey contractData { contractAddress }
     royalties { beneficiary percentage required }
     statistics {
       minAskPrice(currencyAddresses: $currencyAddresses) { amount }
@@ -183,6 +183,7 @@ const collectionMarketResult = z.object({
   collection: z
     .object({
       id: z.string().transform(Number),
+      actionsEnabled: z.boolean(),
       seaportConduitKey: z.string().transform((value) => value as Hex),
       contractData: z.object({ contractAddress: address }),
       royalties: z.array(
@@ -342,6 +343,8 @@ export type CollectionMarket = {
   collectionId: number;
   contractAddress: Address;
   seaportConduitKey: Hex;
+  /** Whether GONDI takes orders on the collection; it refuses its bids otherwise. */
+  actionsEnabled: boolean;
   /** The cheapest active listing in the requested currencies, or `null` when nothing is listed. */
   floorPrice: bigint | null;
   royalties: { beneficiary: Address; percentage: number; required: boolean }[];
@@ -427,6 +430,7 @@ export class GondiApi {
       collectionId: collection.id,
       contractAddress: collection.contractData.contractAddress,
       seaportConduitKey: collection.seaportConduitKey,
+      actionsEnabled: collection.actionsEnabled,
       floorPrice: collection.statistics.minAskPrice?.amount ?? null,
       royalties: collection.royalties,
     };

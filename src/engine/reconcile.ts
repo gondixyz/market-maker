@@ -6,6 +6,7 @@ import type { BidTask } from './task';
 
 export type HaltReason = 'filled' | 'floorMoved';
 export type WaitReason =
+  | 'actionsDisabled'
   | 'noPrice'
   | 'maxItemsHeld'
   | 'maxHeldValue'
@@ -216,7 +217,9 @@ const wallDecision = (
  * many items, or items worth that much at the floor with no room for one more at the bid, and
  * while the loss is at a cap of `lossLimits` for the task's collection (`lossLimitReached`), or while the floor sits
  * under the best competing bid (`crossedBook`), as a dust floor would have it value held items at
- * nothing and cap the bid at nothing; a crossed floor never counts as a floor move. A bid
+ * nothing and cap the bid at nothing; a crossed floor never counts as a floor move. A collection
+ * GONDI has disabled actions on (`actionsDisabled`) is not bid on, on any venue, not even with a
+ * resale offer: GONDI takes no order that could sell the item again. A bid
  * that cannot be priced or paid for is withdrawn rather than left at a stale price; otherwise the
  * task keeps exactly one active bid per `ladderPrices` price (one without a `ladder`) for what it
  * still wants to buy, replaced when either changes or the bid nears expiry. The quantity, balance
@@ -263,6 +266,9 @@ const reconcileBids = ({
   const wanted = wantedQuantity(task, snapshot);
   if (!keepsBiddingAfterFills(task) && wanted <= 0) {
     return { type: 'halt', reason: 'filled', cancel: withdrawable };
+  }
+  if (snapshot.actionsEnabled === false) {
+    return { type: 'wait', reason: 'actionsDisabled', cancel: withdrawable };
   }
   if (isCrossed(snapshot.floorPrice, snapshot.bestCompetingBid)) {
     return { type: 'wait', reason: 'crossedBook', cancel: withdrawable };

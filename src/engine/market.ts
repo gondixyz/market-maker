@@ -46,6 +46,11 @@ export type OwnBid = {
 /** Everything one decision about a bid needs, read at one moment. */
 export type BidSnapshot = {
   /**
+   * Whether GONDI takes orders on the collection, whichever venue the bid is on; unset when the
+   * market cannot tell.
+   */
+  actionsEnabled?: boolean;
+  /**
    * The cheapest active listing the bid can fill with (of the collection, or with the trait), or
    * `null` when nothing is listed.
    */

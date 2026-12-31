@@ -19,6 +19,7 @@ import {
 const NOW = new Date('2026-11-05T12:07:00Z');
 const MARKET = {
   id: '7',
+  actionsEnabled: true,
   seaportConduitKey: '0x00',
   contractData: { contractAddress: '0xbc4ca0eda7647a8ab7c2061c2e118a18a936f13d' },
   royalties: [

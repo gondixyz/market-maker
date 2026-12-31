@@ -296,6 +296,30 @@ describe('reconcile at a loss cap', () => {
   });
 });
 
+describe('reconcile on a collection with actions disabled', () => {
+  test.each([
+    ['its bid', taskOf(), 0],
+    [
+      'its wall at maxItems',
+      taskOf({ maxItems: 2, ladder: { offers: 2, spacing: '0.5', wallItems: 1 } }),
+      2,
+    ],
+    ['its resale offer at maxItems', taskOf({ maxItems: 2 }), 2],
+  ])('withdraws %s and places nothing', (_name, task, held) => {
+    const bid = bidOf();
+    const snapshot = snapshotOf({ actionsEnabled: false, held, ownBids: [bid] });
+    expect(decide({ task, snapshot, resalePrice: eth('7') })).toEqual({
+      type: 'wait',
+      reason: 'actionsDisabled',
+      cancel: [bid],
+    });
+  });
+
+  test('bids as usual once they are enabled again', () => {
+    expect(decide({ snapshot: snapshotOf({ actionsEnabled: true }) }).type).toBe('bid');
+  });
+});
+
 describe('reconcile on a crossed book', () => {
   test('withdraws its bid while the floor is under the best competing bid', () => {
     const bid = bidOf();
