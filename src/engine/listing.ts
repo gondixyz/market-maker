@@ -1,7 +1,6 @@
-import { basisPoints, BPS, percentOf } from './basisPoints';
+import { aboveBy, belowBy, BPS, divideUp, percentOf } from './basisPoints';
 import { highestOf } from './extremes';
 import type { ListingMarket, ListingSnapshot, OwnListing, TraitListing } from './market';
-import { aboveBy, belowBy } from './reference';
 import type { ListingPricingRule, ListingTask } from './task';
 
 const MINIMUM_REFRESH_MARGIN_MS = 2 * 60_000;
@@ -168,9 +167,8 @@ export const decayedListingPrice = (
  * is paid away, rounded up to the wei.
  */
 export const breakEvenPrice = ({ cost, feeBps }: ItemCost, marginPercent: number) => {
-  const wanted = (cost * (BPS + basisPoints(marginPercent)) + BPS - 1n) / BPS;
   const kept = BPS - feeBps;
-  return kept > 0n ? (wanted * BPS + kept - 1n) / kept : null;
+  return kept > 0n ? divideUp(aboveBy(cost, marginPercent) * BPS, kept) : null;
 };
 
 /**

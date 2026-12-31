@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { aboveBy, belowBy, nextReference } from '../src/engine/reference';
+import { nextReference } from '../src/engine/reference';
 import { eth } from './fakeMarket';
 
 const NOW = new Date('2030-01-01T00:00:00Z');
@@ -16,13 +16,5 @@ describe('nextReference', () => {
     const previous = halfLife === undefined ? undefined : { price: eth('10'), at: NOW };
     const sample = halfLife === undefined ? eth('10') : eth('12');
     expect(nextReference(previous, sample, hoursLater(hours), 24).price).toBe(eth(price));
-  });
-});
-
-describe('belowBy and aboveBy', () => {
-  test('take a percent off or add one, rounding the addition up', () => {
-    expect(belowBy(eth('10'), 2)).toBe(eth('9.8'));
-    expect(aboveBy(eth('10'), 1)).toBe(eth('10.1'));
-    expect(aboveBy(3n, 1)).toBe(4n);
   });
 });

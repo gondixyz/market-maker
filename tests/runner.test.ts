@@ -1,7 +1,8 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 
+import { belowBy } from '../src/engine/basisPoints';
 import { dayStart } from '../src/engine/pnl';
-import { belowBy, nextReference } from '../src/engine/reference';
+import { nextReference } from '../src/engine/reference';
 import { type RoundReport, Runner } from '../src/engine/runner';
 import { VenueMarket } from '../src/engine/venueMarket';
 import {
