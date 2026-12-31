@@ -17,17 +17,42 @@ export const EXIT_GAS_UNITS = 250_000n;
 
 /** Why a held item is not sold into the offer this round. */
 export type ExitHoldReason =
+  /** No collection bid to sell into. */
   | 'noOffer'
+  /**
+   * The item is listed at the price of one of its traits. A collection bid pays the same for any
+   * item, so it is held for a buyer of the trait.
+   */
   | 'pricedByTrait'
+  /** The ledger has no buy of the item. */
   | 'unknownCost'
+  /** `maxPerDay` items were already sold this UTC day. */
   | 'dailyLimit'
+  /** A transaction of the wallet's is unmined. */
   | 'pendingTransaction'
+  /** Gas is above `maxGasGwei`. */
   | 'gasTooHigh'
+  /** The proceeds are under the listing task's `minPrice`. */
   | 'belowMinPrice'
+  /**
+   * The wallet's own bid on the collection, live or the one the sale would let it place again, is
+   * at or above the proceeds, so it would buy the item back for more than it sold for.
+   */
   | 'ownBidHigher'
+  /**
+   * The item has been held less than `minProfit`'s `hours` and the proceeds are not its `percent`
+   * over the cost. An item a `resaleBid` offer bought (`boughtToResell`) is exempt, as that offer
+   * already priced its margin in.
+   */
   | 'belowMinProfit'
+  /** The proceeds are under the cost, and the item has not been held `afterHours` yet. */
   | 'belowCost'
+  /**
+   * The proceeds are under the cost, and the collection's bids can still buy more: a stop loss
+   * waits until they cannot (`bidsFull`).
+   */
   | 'stillBidding'
+  /** A stop loss would lose more than `maxLossPercent` of the cost. */
   | 'lossTooLarge';
 
 export type ExitDecision =
@@ -49,22 +74,20 @@ const stopLossFloor = (cost: bigint, maxLossPercent: number) =>
 const profitFloor = (cost: bigint, percent: number) =>
   (cost * (BPS + basisPoints(percent)) + BPS - 1n) / BPS;
 
+/** Whether gas is above the `maxGasGwei` a `bidExit` sells at. */
+const isGasTooHigh = (gasPrice: bigint, maxGasGwei: number) =>
+  gasPrice > BigInt(Math.round(maxGasGwei * 1e9));
+
+/** What a sale into `offer` brings in once its gas, `EXIT_GAS_UNITS` at `gasPrice`, is paid. */
+const exitProceeds = (offer: ExitOffer, gasPrice: bigint) =>
+  offer.netPrice - gasPrice * EXIT_GAS_UNITS;
+
 /**
- * Whether to sell a held item into the best collection bid of GONDI and OpenSea this round, and the least the sale must
- * pay once its gas is paid (`minProceeds`). The proceeds are the offer's `netPrice` minus the gas
- * `EXIT_GAS_UNITS` would cost now. It sells when the proceeds are at least what the item cost
- * (`profit`), or, once the item has been held `afterHours`, when they lose at most
- * `maxLossPercent` of it (`stopLoss`). With `minProfit`, an item held less than its `hours` sells
- * only when the proceeds are `percent` over the cost (`belowMinProfit`), unless a `resaleBid` offer
- * bought it (`boughtToResell`), as that offer already priced its margin in. Never under the listing
- * task's `minPrice`, never more than `maxPerDay` items a UTC day, never above `maxGasGwei`, and never while a transaction of the
- * wallet's is unmined. A collection bid pays the same for any item, so an item listed at the price
- * of one of its traits (`pricedByTrait`) is held for a buyer of the trait. An item with no buy in
- * the ledger has no known cost, so it is held. It also holds while the wallet's own bid on the
- * collection, live or the one the sale would let it place again, is at or above the proceeds
- * (`ownBidHigher`), which would buy the item back for more than it sold for. A stop loss also waits
- * until the collection's bids can buy no more (`bidsFull`): while they still can, the item is not
- * sold at a loss (`stillBidding`).
+ * Whether to sell a held item into the best collection bid of GONDI and OpenSea this round, and the
+ * least the sale must pay once its gas is paid (`minProceeds`). It sells when the `exitProceeds`
+ * are at least what the item cost, or `minProfit` over it in the item's first hours (`profit`), or,
+ * once the item has been held `afterHours`, when they lose at most `maxLossPercent` of the cost
+ * (`stopLoss`). `ExitHoldReason` says what holds it instead.
  */
 export const decideExit = ({
   exit,
@@ -104,9 +127,8 @@ export const decideExit = ({
   if (!position) return { type: 'hold', reason: 'unknownCost' };
   if (soldToday >= exit.maxPerDay) return { type: 'hold', reason: 'dailyLimit' };
   if (pendingTransaction) return { type: 'hold', reason: 'pendingTransaction' };
-  if (gasPrice > BigInt(Math.round(exit.maxGasGwei * 1e9)))
-    return { type: 'hold', reason: 'gasTooHigh' };
-  const proceeds = offer.netPrice - gasPrice * EXIT_GAS_UNITS;
+  if (isGasTooHigh(gasPrice, exit.maxGasGwei)) return { type: 'hold', reason: 'gasTooHigh' };
+  const proceeds = exitProceeds(offer, gasPrice);
   if (proceeds < minPrice) return { type: 'hold', reason: 'belowMinPrice' };
   if (ownTopBid !== null && ownTopBid >= proceeds) return { type: 'hold', reason: 'ownBidHigher' };
   const atLeast = (floor: bigint) => (floor > minPrice ? floor : minPrice);
@@ -188,8 +210,8 @@ export const resalePrice = ({
   maxPrice: bigint;
   priceStep: PriceStep;
 }): bigint | null => {
-  if (!offer || gasPrice > BigInt(Math.round(maxGasGwei * 1e9))) return null;
-  const proceeds = offer.netPrice - gasPrice * EXIT_GAS_UNITS;
+  if (!offer || isGasTooHigh(gasPrice, maxGasGwei)) return null;
+  const proceeds = exitProceeds(offer, gasPrice);
   const profitable = (proceeds * BPS) / (BPS + basisPoints(marginPercent));
   const belowFloor = floorPrice === null ? profitable : floorToStep(floorPrice - 1n, priceStep);
   const capped = lowestOf([profitable, belowFloor, maxPrice]);
