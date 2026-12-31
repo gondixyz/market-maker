@@ -57,6 +57,8 @@ export type TasksForm = {
   lossLimitsEnabled: boolean;
   dailyUsd: string;
   weeklyUsd: string;
+  /** The file's `lossLimits.perCollection` as loaded, which the form does not edit, written back unchanged. */
+  perCollectionSaved: unknown;
   /** The UTC day fills start counting from, as `YYYY-MM-DD`. */
   since: string;
   /** The file's `since` as loaded, written back unchanged while `since` still shows its UTC day. */
@@ -188,6 +190,7 @@ export const formOf = (text: string): TasksForm => {
     lossLimitsEnabled: lossLimits !== undefined,
     dailyUsd: textOf(lossLimits?.dailyUsd),
     weeklyUsd: textOf(lossLimits?.weeklyUsd),
+    perCollectionSaved: lossLimits?.perCollection,
     since: utcDayOf(sinceSaved),
     sinceSaved,
     tasks: (Array.isArray(file.tasks) ? file.tasks : []).map(taskFormOf),
@@ -278,6 +281,7 @@ export const fileOf = (form: TasksForm) =>
         lossLimits: withoutEmpty({
           dailyUsd: numberOf(form.dailyUsd),
           weeklyUsd: numberOf(form.weeklyUsd),
+          perCollection: form.perCollectionSaved,
           since: sinceOf(form),
         }),
       }),
