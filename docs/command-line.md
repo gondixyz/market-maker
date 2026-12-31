@@ -438,7 +438,10 @@ The average is seeded when the task first runs from the collection's floor over 
 read hourly from GONDI's price history, so a restart picks it up where it was. A trait's average,
 for a trait bid or a listing's `traits`, and a price replay, which have no history, start at the
 first price a round reads instead (for `traits`, once the wallet holds an item with it), so a
-restart during a dip in a trait starts that average at the dip.
+restart during a dip in a trait starts that average at the dip. A trait bid with
+`maxCollectionFloorPercent` averages the collection's floor too, which has a history, and stays
+`belowPercent` under the lower of the two averages, so a restart after a jump does not let it follow
+the jump.
 
 ### Sitting behind GONDI
 

@@ -2201,6 +2201,37 @@ describe('Runner with pricing safeguards', () => {
     expect(market.placed.map((bid) => bid.price)).toEqual([eth('9.8')]);
   });
 
+  const zombieBid = (id: string, overrides: object = {}) =>
+    task(id, {
+      kind: 'traitBid',
+      trait: { type: 'Eyes', value: id },
+      pricing: { mode: 'floor', steps: 1 },
+      maxPrice: '20',
+      reference: { belowPercent: 2 },
+      ...overrides,
+    });
+
+  test("holds a trait bid at the collection's price to the collection's floor history", async () => {
+    const market = new FakeMarket();
+    market.historicFloor = eth('9');
+    const floorHistory = spyOn(market, 'floorHistory');
+    const capped = { maxCollectionFloorPercent: 98 };
+
+    await runnerFor(market, [zombieBid('Zombie', capped), zombieBid('Blue', capped)]).round();
+
+    expect(market.placed.map((bid) => bid.price)).toEqual([eth('8.84'), eth('8.84')]);
+    expect(floorHistory).toHaveBeenCalledTimes(1);
+  });
+
+  test('starts the average of a trait with its own price at the first floor', async () => {
+    const market = new FakeMarket();
+    market.historicFloor = eth('9');
+
+    await runnerFor(market, [zombieBid('Zombie')]).round();
+
+    expect(market.placed.map((bid) => bid.price)).toEqual([eth('9.8')]);
+  });
+
   test('lists an item at no less than it cost once fees are paid', async () => {
     const market = new FakeMarket();
     market.heldTokenIds = [1n, 2n];
