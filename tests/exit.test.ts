@@ -6,6 +6,7 @@ import {
   type ExitHoldReason,
   rebuyCeiling,
   resalePrice,
+  saleCooldowns,
 } from '../src/engine/exit';
 import { flatPriceStep } from '../src/engine/priceStep';
 import { eth, listingTaskJson, tasksFileOf } from './fakeMarket';
@@ -210,5 +211,28 @@ describe('rebuyCeiling', () => {
     ],
   ])('after %s', (_name, sales, ceiling) => {
     expect(rebuyCeiling(sales, NOW)).toBe(ceiling);
+  });
+});
+
+describe('saleCooldowns', () => {
+  const saleAt = (minutesAgo: number) => ({
+    slug: 'pudgypenguins',
+    price: eth('10'),
+    cost: eth('9'),
+    boughtAt: new Date(NOW.getTime() - 2 * HOUR),
+    timestamp: new Date(NOW.getTime() - minutesAgo * 60_000),
+  });
+
+  test.each([
+    ['a sale whose cooldown ran out', [saleAt(61)], []],
+    [
+      'a sale in its cooldown, net of 5% fees and less 2%',
+      [saleAt(30)],
+      [{ proceeds: eth('9.31'), until: new Date(NOW.getTime() + 30 * 60_000) }],
+    ],
+  ])('after %s', (_name, sales, cooldowns) => {
+    expect(saleCooldowns(sales, 500n, { cooldownMinutes: 60, marginPercent: 2 }, NOW)).toEqual(
+      cooldowns,
+    );
   });
 });

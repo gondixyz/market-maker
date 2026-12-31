@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 
-import { decideExit, type ExitSale, rebuyCeiling, resalePrice } from './exit';
+import { decideExit, type ExitSale, rebuyCeiling, resalePrice, saleCooldowns } from './exit';
 import {
   decideInventoryItem,
   decideListing,
@@ -24,6 +24,7 @@ import type {
   MirrorListing,
   OwnBid,
   OwnListing,
+  SaleTerms,
   TopOfBook,
   TraitListing,
   Venue,
@@ -31,6 +32,7 @@ import type {
 import { decideMirror } from './mirror';
 import {
   carriedCollections,
+  type ClosedSale,
   dayStart,
   ledgerOf,
   type LossReport,
@@ -60,6 +62,7 @@ import {
   type BidTask,
   type ListingTask,
   type LossLimits,
+  rebuyAfterSaleOf,
   resaleExitOf,
   type Task,
   type TasksFile,
@@ -441,6 +444,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
     | undefined;
   /** The items the fills read so far say the wallet bought and still holds, with their cost. */
   private positions: Position[] = [];
+  /** The sales of items the wallet bought that the fills read so far, for `rebuyAfterSale`. */
+  private sales: ClosedSale[] = [];
+  /** Each collection's sale terms as the latest loss measure read them, for `rebuyAfterSale`. */
+  private readonly saleTermsRead = new Map<string, SaleTerms>();
   /**
    * How many sales into offers each task tried, by task id and UTC day, failed ones included so a
    * sale that keeps reverting cannot spend gas all day; in memory only.
@@ -551,7 +558,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
     this.exitOfferReads.clear();
     const { loss, pnl } = await this.reportLoss();
     if (this.file.lossLimits) {
-      this.positions = ledgerOf([...this.fillsRead.values()], this.file.lossLimits.since).positions;
+      const ledger = ledgerOf([...this.fillsRead.values()], this.file.lossLimits.since);
+      this.positions = ledger.positions;
+      this.sales = ledger.sales;
     }
     await this.topUpWeth();
     for (const run of this.runs) {
@@ -714,6 +723,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     for (const [index, result] of olderTerms.entries()) {
       if (result.status === 'fulfilled') terms.set(older[index], result.value);
     }
+    for (const [slug, slugTerms] of terms) this.saleTermsRead.set(slug, slugTerms);
     return { loss, pnl: { ethUsd, collections: pnlOf(ledger, terms) } };
   }
 
@@ -994,15 +1004,26 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   /**
-   * The most the collection's bids may pay now (`rebuyCeiling`), dropping the sales whose cooldown
-   * has run out; `null` when none is left.
+   * The most the collection's bids may pay now (`rebuyCeiling`): under its `bidExit` sales, dropping
+   * those whose cooldown has run out, and under the cooldowns an enabled listing task's
+   * `rebuyAfterSale` puts on its sales (`saleCooldowns`). A sale of a collection whose terms no loss
+   * measure has read yet counts at its full price. `null` when no cooldown is left.
    */
   private rebuyCeilingOf(slug: string) {
     const now = this.now();
     const sales = (this.exitSales.get(slug) ?? []).filter((sale) => sale.until > now);
     if (sales.length === 0) this.exitSales.delete(slug);
     else this.exitSales.set(slug, sales);
-    return rebuyCeiling(sales, now);
+    const rule = rebuyAfterSaleOf(this.file, slug);
+    const listingCooldowns = rule
+      ? saleCooldowns(
+          this.sales.filter((sale) => sale.slug === slug),
+          this.saleTermsRead.get(slug)?.feeBps ?? 0n,
+          rule,
+          now,
+        )
+      : [];
+    return rebuyCeiling([...sales, ...listingCooldowns], now);
   }
 
   /**
