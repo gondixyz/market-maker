@@ -217,6 +217,7 @@ describe('rebuyCeiling', () => {
 describe('saleCooldowns', () => {
   const saleAt = (minutesAgo: number) => ({
     slug: 'pudgypenguins',
+    tokenId: 1n,
     price: eth('10'),
     cost: eth('9'),
     boughtAt: new Date(NOW.getTime() - 2 * HOUR),

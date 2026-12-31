@@ -36,6 +36,7 @@ import {
   carriedCollections,
   type ClosedSale,
   dayStart,
+  itemKey,
   ledgerOf,
   type LossReport,
   lossReport,
@@ -44,6 +45,7 @@ import {
   type PnlReport,
   type Position,
   tradedCollections,
+  type TraitFloors,
   valuedCollections,
   weekStart,
 } from './pnl';
@@ -440,6 +442,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private latestFill: Date | undefined;
   /** Each collection's floor when a loss window started, by `<slug>@<start>`, once its samples are past. */
   private readonly windowFloorsRead = new Map<string, bigint | null>();
+  /**
+   * The trait floor each item was last valued at. A sold item keeps its last one, which its sale is
+   * measured against; a restart forgets it, and the sale is measured from the collection's floor.
+   */
+  private readonly traitFloorsRead: TraitFloors = new Map();
   /** The loss and profit the latest fresh round measured, and when; `undefined` when it could not. */
   private lastMeasured:
     | { loss: Extract<LossReport, { status: 'measured' }>; pnl: PnlReport; at: Date }
@@ -711,14 +718,58 @@ export class Runner extends EventEmitter<RunnerEvents> {
       ),
     );
     const windowFloors = await this.readWindowFloors(carriedCollections(ledger, now), now);
-    const loss = lossReport({ ledger, terms, ethUsd, now, limits, windowFloors });
+    await this.readTraitFloors(ledger.positions);
+    const traitFloors = this.traitFloorsRead;
+    const loss = lossReport({ ledger, terms, ethUsd, now, limits, windowFloors, traitFloors });
     const older = tradedCollections(ledger).filter((slug) => !valued.includes(slug));
     const olderTerms = await Promise.allSettled(older.map((slug) => this.market.saleTerms(slug)));
     for (const [index, result] of olderTerms.entries()) {
       if (result.status === 'fulfilled') terms.set(older[index], result.value);
     }
     for (const [slug, slugTerms] of terms) this.saleTermsRead.set(slug, slugTerms);
-    return { loss, pnl: { ethUsd, collections: pnlOf(ledger, terms) } };
+    return { loss, pnl: { ethUsd, collections: pnlOf(ledger, terms, traitFloors) } };
+  }
+
+  /**
+   * Reads into `traitFloorsRead` the floor of each held item with a trait the tasks file names, in
+   * a trait bid or a listing's `traits`: the highest of its traits' cheapest listings by another
+   * wallet. An item with none, or whose trait's read fails, is left to the collection's floor, which
+   * only values it lower.
+   */
+  private async readTraitFloors(positions: Position[]) {
+    const reads = await Promise.allSettled(
+      [...new Set(positions.map((position) => position.slug))].flatMap((slug) =>
+        this.traitsOf(slug).map(async (trait) => ({
+          slug,
+          listing: await this.market.traitListing?.(slug, trait),
+        })),
+      ),
+    );
+    const listings = reads.flatMap((read) => (read.status === 'fulfilled' ? [read.value] : []));
+    for (const position of positions) {
+      const floor = listings
+        .filter(
+          ({ slug, listing }) => slug === position.slug && listing?.held.includes(position.tokenId),
+        )
+        .map(({ listing }) => listing?.lowestCompetingAsk ?? 0n)
+        .reduce((highest, ask) => (ask > highest ? ask : highest), 0n);
+      if (floor > 0n) this.traitFloorsRead.set(itemKey(position), floor);
+      else this.traitFloorsRead.delete(itemKey(position));
+    }
+  }
+
+  /** The traits of the collection the tasks file names, each once. */
+  private traitsOf(slug: string): Trait[] {
+    const traits = this.file.tasks
+      .filter((task) => task.collection === slug)
+      .flatMap((task) =>
+        task.kind === 'traitBid' ? [task.trait] : task.kind === 'listing' ? task.traits ?? [] : [],
+      );
+    return traits.filter(
+      (trait, index) =>
+        traits.findIndex(({ type, value }) => type === trait.type && value === trait.value) ===
+        index,
+    );
   }
 
   /**
