@@ -92,7 +92,8 @@ and the README's "Download" say how to open them.
   sale), what each such sale brought in while its `rebuyCooldownMinutes` last, so a restart lets the
   collection's bids top it again, each `bidExit`'s count of sales per UTC day, which a restart starts again, when it first found
   each listed item held, where a listing's `decay` starts, so a restart lists at full price again,
-  each task's `reference` moving average, which a restart seeds again from GONDI's floor history, each
+  each task's `reference` moving averages, which a restart seeds again from GONDI's floor history (a
+  trait's has none, so it starts at the first price read), each
   collection's floor at the start of the loss windows, which a restart reads again, and which
   `openSeaListing` tasks may still have OpenSea listings to cancel, and which `loanOffer` tasks
   may still have loan offers to hide.

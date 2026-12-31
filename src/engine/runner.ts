@@ -7,6 +7,7 @@ import {
   isCrossed,
   type ItemCost,
   itemListingMarket,
+  itemReferencePrice,
   type ListingDecision,
   type ListingWaitReason,
   refreshMarginMs,
@@ -26,6 +27,7 @@ import type {
   OwnListing,
   SaleTerms,
   TopOfBook,
+  Trait,
   TraitListing,
   Venue,
 } from './market';
@@ -481,9 +483,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
    */
   private readonly listedSince = new Map<string, Date>();
   /**
-   * Each task's smoothed price for its `reference`, by task id: seeded from the market's floor
-   * history the first time, then moved by every price a round reads. In memory only; a restart
-   * seeds it again.
+   * Each task's smoothed prices for its `reference`, by task id and trait: the collection's is
+   * seeded from the market's floor history the first time and a trait's starts at its first price,
+   * then every price a round reads moves them. In memory only, so a restart starts them again.
    */
   private readonly references = new Map<string, ReferencePrice>();
   /**
@@ -1090,7 +1092,17 @@ export class Runner extends EventEmitter<RunnerEvents> {
       tokenIds.map((tokenId) => this.market.itemListing({ slug, tokenId }, this.startedAt)),
     );
     run.lowestCompetingAsk = listingMarket.lowestCompetingAsk;
-    const referencePrice = await this.listingReferenceOf(run.task, listingMarket);
+    const collectionReference = await this.listingReferenceOf(run.task, listingMarket);
+    const traitReferences = await Promise.all(
+      traitListings.map(async ({ trait, held, lowestCompetingAsk }) => ({
+        held,
+        referencePrice: await this.listingReferenceOf(
+          run.task,
+          { ...listingMarket, lowestCompetingAsk },
+          trait,
+        ),
+      })),
+    );
     const feeBps = tokenIds.length > 0 ? await this.feeBpsOf(run.task) : undefined;
     const heldKeys = new Set(tokenIds.map((tokenId) => `${run.task.id}#${tokenId}`));
     for (const key of this.listedSince.keys()) {
@@ -1132,7 +1144,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         const decision = decideInventoryItem({
           task: run.task,
           snapshot,
-          referencePrice,
+          referencePrice: itemReferencePrice(collectionReference, tokenId, traitReferences),
           itemCost: this.itemCost(slug, tokenId, feeBps),
           now,
           pollSeconds: this.file.pollSeconds,
@@ -1168,29 +1180,35 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * The task's smoothed price after `sample`, the price this round read (`null` when it read none,
    * which leaves the price as it was), or `null` for a task without a `reference`. The first time
    * it is seeded from the collection's floor history over three half-lives, hourly at most, so a
-   * restart does not start it over from today's floor; a trait bid, whose floor is the trait's, a
-   * market without history, or a read that fails, starts it at the first sample instead.
+   * restart does not start it over from today's floor; a `trait`'s price, which has no history, a
+   * market without history, or a read that fails, starts it at the first sample instead. A listing
+   * keeps one for each of its `traits` beside the collection's.
    */
-  private async referenceOf(task: Task, sample: bigint | null): Promise<bigint | null> {
+  private async referenceOf(
+    task: Task,
+    sample: bigint | null,
+    trait: Trait | undefined = task.kind === 'traitBid' ? task.trait : undefined,
+  ): Promise<bigint | null> {
     if (!task.reference) return null;
     const { halfLifeHours } = task.reference;
     const now = this.now();
-    let reference = this.references.get(task.id);
-    if (!reference && task.kind !== 'traitBid') {
+    const key = JSON.stringify([task.id, trait?.type, trait?.value]);
+    let reference = this.references.get(key);
+    if (!reference && !trait) {
       reference = await this.seedReference(task.collection, halfLifeHours, now);
     }
     if (sample !== null) reference = nextReference(reference, sample, now, halfLifeHours);
-    if (reference) this.references.set(task.id, reference);
+    if (reference) this.references.set(key, reference);
     return reference?.price ?? null;
   }
 
   /**
-   * A listing task's `referenceOf` the cheapest competing listing, which a crossed book leaves
-   * out, as a dust ask would otherwise drag the average down.
+   * A listing task's `referenceOf` the cheapest competing listing, of the collection or of one
+   * `trait`, which a crossed book leaves out, as a dust ask would otherwise drag the average down.
    */
-  private async listingReferenceOf(task: ListingTask, market: ListingMarket) {
+  private async listingReferenceOf(task: ListingTask, market: ListingMarket, trait?: Trait) {
     const crossed = isCrossed(market.lowestCompetingAsk, market.bestCompetingBid);
-    return this.referenceOf(task, crossed ? null : market.lowestCompetingAsk);
+    return this.referenceOf(task, crossed ? null : market.lowestCompetingAsk, trait);
   }
 
   /** The collection's floor history folded into a `ReferencePrice`, or `undefined` without one. */

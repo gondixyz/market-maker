@@ -419,11 +419,14 @@ moves half way to a new price every `halfLifeHours` (default 24), and holds the 
   at least that far under the floor.
 - On a listing, the cheapest other listing is averaged, and the listing never goes more than
   `maxBelowPercent` (default 1) under the average, so a sudden dip does not pull it down with it.
+  With `traits`, each trait's cheapest other listing gets an average of its own, and an item is held
+  to the highest among the collection's and those of the traits it has.
 
 The average is seeded when the task first runs from the collection's floor over three half-lives,
-read hourly from GONDI's price history, so a restart picks it up where it was. A trait bid, whose
-floor is the trait's, and a price replay, which keeps no history, start it at the first price a
-round reads instead.
+read hourly from GONDI's price history, so a restart picks it up where it was. A trait's average,
+for a trait bid or a listing's `traits`, and a price replay, which have no history, start at the
+first price a round reads instead, so a restart during a dip in a trait starts that average at the
+dip.
 
 ### Sitting behind GONDI
 

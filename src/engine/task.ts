@@ -335,7 +335,8 @@ const task = z
         .optional(),
       /**
        * Never list more than `maxBelowPercent` under the smoothed cheapest competing listing
-       * (`referenceFields`), so a sudden dip does not pull the listing down with it. Off when
+       * (`referenceFields`), so a sudden dip does not pull the listing down with it. An item with
+       * some of the task's `traits` is held up by theirs too (`itemReferencePrice`). Off when
        * omitted.
        */
       reference: z

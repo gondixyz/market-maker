@@ -1981,6 +1981,35 @@ describe('Runner with pricing safeguards', () => {
     expect(market.placedListings.at(-1)?.price).toBe(belowBy(average, 1));
   });
 
+  test("holds an item priced from a trait to that trait's own reference", async () => {
+    const market = new FakeMarket();
+    market.historicFloor = eth('10');
+    market.heldTokenIds = [1n, 2n];
+    const zombie = { type: 'Eyes', value: 'Zombie' };
+    const zombieListing = { trait: zombie, held: [2n] };
+    market.traitListings = [{ ...zombieListing, lowestCompetingAsk: eth('14') }];
+    let now = NOW;
+    const inventory = listingTaskJson({
+      tokenId: undefined,
+      traits: [zombie],
+      reference: { maxBelowPercent: 5 },
+    });
+    const runner = new Runner(market, tasksFileOf([inventory]), NOW, () => now);
+    await runner.round();
+    market.traitListings = [{ ...zombieListing, lowestCompetingAsk: eth('11') }];
+    market.placedListings = [];
+    market.ownListings = [];
+    now = new Date(NOW.getTime() + 60 * 60_000);
+
+    await runner.round();
+
+    const average = nextReference({ price: eth('14'), at: NOW }, eth('11'), now, 24).price;
+    expect(market.placedListings.map((listing) => [listing.scope.tokenId, listing.price])).toEqual([
+      [1n, eth('9.99')],
+      [2n, belowBy(average, 5)],
+    ]);
+  });
+
   test('sits above a cheapest competing listing on GONDI', async () => {
     const market = new FakeMarket();
     market.listingBook = { ...market.listingBook, lowestCompetingAskOnGondi: true };

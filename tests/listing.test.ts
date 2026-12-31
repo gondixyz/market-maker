@@ -5,6 +5,7 @@ import {
   decideListing,
   type DecideListingInput,
   itemListingMarket,
+  itemReferencePrice,
   targetListingPrice,
 } from '../src/engine/listing';
 import type { ListingTask } from '../src/engine/task';
@@ -345,5 +346,28 @@ describe('itemListingMarket', () => {
       bestCompetingBid: eth('9'),
       approved: true,
     });
+  });
+});
+
+describe('itemReferencePrice', () => {
+  const reference = (held: bigint[], price: string | null) => ({
+    held,
+    referencePrice: price === null ? null : eth(price),
+  });
+
+  test.each([
+    ['an item without the trait', eth('10'), [reference([2n], '14')], eth('10')],
+    [
+      'the highest of its traits',
+      eth('10'),
+      [reference([1n], '14'), reference([1n], '12')],
+      eth('14'),
+    ],
+    ['a trait under the collection', eth('10'), [reference([1n], '8')], eth('10')],
+    ['a trait not priced yet', eth('10'), [reference([1n], null)], eth('10')],
+    ['a trait without a collection price', null, [reference([1n], '14')], eth('14')],
+    ['no price at all', null, [reference([1n], null)], null],
+  ])('%s', (_name, collectionReference, traitReferences, expected) => {
+    expect(itemReferencePrice(collectionReference, 1n, traitReferences)).toBe(expected);
   });
 });
