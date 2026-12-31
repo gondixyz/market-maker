@@ -120,13 +120,11 @@ const levelsBelow = (top: bigint, gapLevels: number, count: number, priceStep: P
   const gapBelowTop = stepsBelow(top, gapLevels, priceStep);
   const block = BigInt(gapLevels) * priceStep(gapBelowTop);
   const highestBelowTop = block > 0n ? gapBelowTop - (gapBelowTop % block) : gapBelowTop;
-  return Array.from({ length: count }).reduce<bigint[]>(
-    (prices, _, index) => [
-      ...prices,
-      index === 0 ? highestBelowTop : stepBelow(prices[index - 1], priceStep),
-    ],
-    [],
-  );
+  const prices: bigint[] = count > 0 ? [highestBelowTop] : [];
+  for (let index = 1; index < count; index += 1) {
+    prices.push(stepBelow(prices[index - 1], priceStep));
+  }
+  return prices;
 };
 
 /**
