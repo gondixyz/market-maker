@@ -123,8 +123,13 @@ type TaskRun<RunTask extends Task = Task> = {
   referenceFloor: bigint | null;
   /** What the task's live bids commit: see `commitmentOf`. */
   commitment: bigint;
-  /** What its `resaleBid` offer commits against `resaleLimit` instead; `0n` without one. */
+  /** What its live `resaleBid` offers commit against `resaleLimit` instead; `0n` without one. */
   resaleCommitment: bigint;
+  /**
+   * The ids of the task's live bids that are `resaleBid` offers, told apart by id because one the
+   * marketplace will not cancel yet outlives the resale price it was placed at.
+   */
+  resaleBidIds: ReadonlySet<string>;
   /** The floor and the items held as the task's latest bid snapshot read them; `null` before one. */
   floorPrice: bigint | null;
   held: number | null;
@@ -324,6 +329,27 @@ const commitmentOf = (bids: OwnBid[]) => {
   const mostRemaining = Math.max(0, ...bids.map(remaining));
   return highestPrice * BigInt(mostRemaining);
 };
+
+/**
+ * Which of a task's `activeBids` are `resaleBid` offers under `decision`: those `known` to be, and
+ * any at a `resale` decision's price, such as one a restart adopts. Once the task bids as usual, one
+ * at a price of its `ordinaryPrices` serves as that bid, and is a resale offer no longer.
+ */
+const resaleBidIdsOf = (
+  activeBids: OwnBid[],
+  known: ReadonlySet<string>,
+  decision: Decision,
+  ordinaryPrices: bigint[],
+): ReadonlySet<string> =>
+  new Set(
+    activeBids
+      .filter((bid) =>
+        decision.type === 'bid'
+          ? known.has(bid.id) && !ordinaryPrices.includes(bid.price)
+          : known.has(bid.id) || (decision.type === 'resale' && bid.price === decision.price),
+      )
+      .map((bid) => bid.id),
+  );
 
 /**
  * The tasks that bid one collection's WETH together: the collection and trait bids of the same
@@ -564,6 +590,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       referenceFloor: null,
       commitment: 0n,
       resaleCommitment: 0n,
+      resaleBidIds: new Set(),
       floorPrice: null,
       held: null,
       bestCompetingBid: null,
@@ -1038,8 +1065,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
     run.bestCompetingBid = snapshot.bestCompetingBid;
     const referencePrice = await this.bidReferenceOf(run.task, snapshot);
     const ceiling = this.rebuyCeilingOf(run.task.collection);
-    run.targetPrice =
-      offerPrices(rebuyCapped(run.task, ceiling), snapshot, referencePrice).at(0) ?? null;
+    const ordinaryPrices = offerPrices(rebuyCapped(run.task, ceiling), snapshot, referencePrice);
+    run.targetPrice = ordinaryPrices.at(0) ?? null;
     const input = {
       rebuyCeiling: ceiling,
       referencePrice,
@@ -1063,7 +1090,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
         resalePrice: await this.resalePriceOf(run, snapshot, ceiling),
       });
     }
-    const resaleAt = decision.type === 'resale' ? decision.price : null;
+    run.resaleBidIds = resaleBidIdsOf(
+      snapshot.ownBids.filter((bid) => bid.active),
+      run.resaleBidIds,
+      decision,
+      ordinaryPrices,
+    );
     const slug = run.task.collection;
     if (decision.type === 'resale') {
       const earlier = this.resaleHeldAt.get(slug);
@@ -1081,18 +1113,20 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const leftUp = snapshot.ownBids.filter((bid) => bid.active && !cancelled.has(bid.id));
     const placements = decision.type === 'bid' || decision.type === 'resale' ? decision.place : [];
     for (const { price, quantity } of placements) {
-      leftUp.push(
-        await this.market.placeBid({
-          scope: scopeOf(run.task),
-          price,
-          quantity,
-          expiration: new Date(this.now().getTime() + run.task.expirationMinutes * 60_000),
-        }),
-      );
-      this.book(run, leftUp, resaleAt);
+      const placed = await this.market.placeBid({
+        scope: scopeOf(run.task),
+        price,
+        quantity,
+        expiration: new Date(this.now().getTime() + run.task.expirationMinutes * 60_000),
+      });
+      leftUp.push(placed);
+      if (decision.type === 'resale') {
+        run.resaleBidIds = new Set([...run.resaleBidIds, placed.id]);
+      }
+      this.book(run, leftUp);
     }
     if (decision.cancel.length > 0) await this.market.cancelBids(decision.cancel);
-    this.book(run, leftUp, resaleAt);
+    this.book(run, leftUp);
     if ((decision.type === 'bid' || decision.type === 'resale') && leftUp.length > 0) {
       const top = leftUp.reduce((best, bid) => (bid.price > best.price ? bid : best));
       this.update(run, {
@@ -1110,11 +1144,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
   /**
    * Books `bids`, the task's bids still live once its decision is carried out, as its orders and
    * its commitment: a bid the marketplace would not cancel yet stays up through a `wait` or beside
-   * a kept bid, and still counts against `exposureLimit` for every other task. The bids at
-   * `resaleAt`, the price of a `resale` decision, count against `resaleLimit` instead.
+   * a kept bid, and still counts against `exposureLimit` for every other task. The task's
+   * `resaleBid` offers (`resaleBidIds`) count against `resaleLimit` instead, for as long as they
+   * are live.
    */
-  private book(run: TaskRun, bids: OwnBid[], resaleAt: bigint | null = null) {
-    const isResale = (bid: OwnBid) => resaleAt !== null && bid.price === resaleAt;
+  private book(run: TaskRun, bids: OwnBid[]) {
+    const isResale = (bid: OwnBid) => run.resaleBidIds.has(bid.id);
     run.commitment = commitmentOf(bids.filter((bid) => !isResale(bid)));
     run.resaleCommitment = commitmentOf(bids.filter(isResale));
     run.orders = bids.map(bidOrder);
