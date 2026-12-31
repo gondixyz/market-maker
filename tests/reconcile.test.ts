@@ -628,3 +628,53 @@ describe('reconcile with a resale price', () => {
     });
   });
 });
+
+describe('reconcile a wallOnly ladder', () => {
+  const task = taskOf({
+    maxItems: 2,
+    ladder: { offers: 3, spacing: '0.5', wallItems: 1, wallOnly: true },
+  });
+
+  test('places only the lower offers below maxItems', () => {
+    expect(decide({ task })).toEqual({
+      type: 'bid',
+      keep: [],
+      place: [
+        { price: eth('7.5'), quantity: 1 },
+        { price: eth('7'), quantity: 1 },
+      ],
+      cancel: [],
+    });
+  });
+
+  test('withdraws an offer left at the top price', () => {
+    const top = bidOf({ id: 'top', price: eth('8.01') });
+    expect(decide({ task, snapshot: snapshotOf({ ownBids: [top] }) })).toMatchObject({
+      type: 'bid',
+      cancel: [top],
+    });
+  });
+
+  test('checks the balance against its highest offer', () => {
+    expect(decide({ task, snapshot: snapshotOf({ balance: eth('7.5') }) }).type).toBe('bid');
+    expect(decide({ task, snapshot: snapshotOf({ balance: eth('7.4') }) })).toMatchObject({
+      type: 'wait',
+      reason: 'insufficientBalance',
+    });
+  });
+
+  test('keeps the same offers up as a wall at maxItems', () => {
+    expect(decide({ task, snapshot: snapshotOf({ held: 2 }) })).toMatchObject({
+      type: 'bid',
+      place: [
+        { price: eth('7.5'), quantity: 1 },
+        { price: eth('7'), quantity: 1 },
+      ],
+    });
+  });
+
+  test('waits on a price when the ladder has no lower offer', () => {
+    const single = taskOf({ ladder: { offers: 1, spacing: '0.5', wallOnly: true } });
+    expect(decide({ task: single })).toMatchObject({ type: 'wait', reason: 'noPrice' });
+  });
+});
