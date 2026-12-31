@@ -26,7 +26,7 @@ import type {
   MirrorVenue,
   OwnBid,
 } from '../engine/market';
-import { wethBidStep } from '../engine/priceStep';
+import { openSeaListingStep, wethBidStep } from '../engine/priceStep';
 import type { GondiApi } from '../gondi/api';
 import { WETH } from '../gondi/market';
 import {
@@ -58,14 +58,6 @@ const LISTING_DELAY_MS = 120_000;
 const OFF_CHAIN_CANCEL_DELAY_MS = 330_000;
 /** OpenSea's SignedZone: the orders it protects are the ones OpenSea cancels without a transaction. */
 const OPENSEA_SIGNED_ZONE: Address = '0x000056f7000000ece9003ca63978907a00ffd100';
-
-/**
- * The finest step the bot lists on OpenSea at, 0.0001 ETH. OpenSea takes a listing price of at most
- * four significant digits (so at most four decimals from 0.1 up, more below), so a mirror rounds up
- * onto the coarser of this and its fourth significant digit (`listingStep`). OpenSea documents no
- * step for listings.
- */
-export const OPENSEA_LISTING_PRICE_STEP = 10n ** 14n;
 
 const NATIVE_ITEM = 0;
 const ERC20_ITEM = 1;
@@ -404,7 +396,7 @@ class UnlistedOrders<Order extends { id: string; placedAt: Date }> {
  * offer carries `cancellableFrom`, and `reconcile` leaves it up until then rather than cancel it.
  */
 export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
-  readonly priceStep = OPENSEA_LISTING_PRICE_STEP;
+  readonly priceStep = openSeaListingStep;
   private readonly collections = new Map<string, OpenSeaCollection>();
   private readonly contracts = new Map<string, Address>();
   /** The offers this run posted that OpenSea may not list yet. */

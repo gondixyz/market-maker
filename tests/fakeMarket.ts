@@ -17,7 +17,7 @@ import type {
   OwnLoanOffer,
   SaleTerms,
 } from '../src/engine/market';
-import { flatPriceStep } from '../src/engine/priceStep';
+import { flatPriceStep, openSeaListingStep } from '../src/engine/priceStep';
 import { type BidTask, type ListingTask, parseTasksFile } from '../src/engine/task';
 
 export const eth = (amount: string) => parseEther(amount);
@@ -150,7 +150,7 @@ export class FakeMarket implements Market {
   exitSales: ExitSale[] = [];
   /** Makes every sale into an offer fail, as a reverted transaction would. */
   failExit = false;
-  readonly priceStep = eth('0.0001');
+  readonly priceStep = openSeaListingStep;
   /** The wallet's listings on the mirror venue; a cancelled one leaves. */
   mirrors: MirrorListing[] = [];
   /** Every listing placed on the mirror venue, in order. */

@@ -1,6 +1,7 @@
 import { basisPoints, BPS } from './basisPoints';
 import { cheapestListing, isLive } from './listing';
 import type { MirrorListing, OwnListing } from './market';
+import { ceilToStep, type PriceStep } from './priceStep';
 
 /**
  * What to do with one item's OpenSea listings this round: list it at `place` (none when `null`),
@@ -14,32 +15,16 @@ export type DecideMirrorInput = {
   gondiListings: OwnListing[];
   /** The item's listings on the mirror venue. */
   mirrors: MirrorListing[];
-  /** The finest step the venue prices listings on; the mirror price rounds up onto its grid. */
-  priceStep: bigint;
+  /** The step the venue prices listings on; the mirror price rounds up onto its grid. */
+  priceStep: PriceStep;
   /** How long before its expiration a mirror is placed again: `refreshMarginMs`. */
   refreshMarginMs: number;
   now: Date;
 };
 
-/**
- * The step a listing at `price` (wei) is put on: its fourth significant digit, as OpenSea takes at
- * most four (and so at most four decimals from 0.1 up), never finer than `priceStep`. Below 0.1
- * OpenSea takes more decimals than `priceStep` (0.01234), so a price on it is still one it takes.
- */
-export const listingStep = (price: bigint, priceStep: bigint) => {
-  const significant = 10n ** BigInt(Math.max(price.toString().length - 4, 0));
-  return significant > priceStep ? significant : priceStep;
-};
-
-/**
- * `price` raised by `markupPercent`, rounded up onto the venue's grid (`listingStep`), so it never
- * undercuts GONDI. A carry into the next digit lands on a power of ten, which every step divides.
- */
-export const mirrorPrice = (price: bigint, markupPercent: number, priceStep: bigint) => {
-  const raised = (price * (BPS + basisPoints(markupPercent)) + BPS - 1n) / BPS;
-  const step = listingStep(raised, priceStep);
-  return ((raised + step - 1n) / step) * step;
-};
+/** `price` raised by `markupPercent`, rounded up onto the venue's grid, so it never undercuts GONDI. */
+export const mirrorPrice = (price: bigint, markupPercent: number, priceStep: PriceStep) =>
+  ceilToStep((price * (BPS + basisPoints(markupPercent)) + BPS - 1n) / BPS, priceStep);
 
 const isCancellable = (mirror: MirrorListing, now: Date) =>
   !mirror.cancellableFrom || mirror.cancellableFrom.getTime() <= now.getTime();
