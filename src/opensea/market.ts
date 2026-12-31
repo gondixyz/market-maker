@@ -66,8 +66,10 @@ const OPENSEA_SIGNED_ZONE: Address = '0x000056f7000000ece9003ca63978907a00ffd100
 export const OPENSEA_PRICE_STEP = 10n ** 16n;
 
 /**
- * The grid the bot prices OpenSea listings on, 0.0001 ETH. OpenSea documents no step for
- * listings; four decimals is the finest its listing form shows, and a mirror rounds up onto it.
+ * The finest step the bot lists on OpenSea at, 0.0001 ETH. OpenSea takes a listing price of at most
+ * four significant digits (so at most four decimals from 0.1 up, more below), so a mirror rounds up
+ * onto the coarser of this and its fourth significant digit (`listingStep`). OpenSea documents no
+ * step for listings.
  */
 export const OPENSEA_LISTING_PRICE_STEP = 10n ** 14n;
 

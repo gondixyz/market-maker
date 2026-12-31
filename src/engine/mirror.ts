@@ -14,17 +14,31 @@ export type DecideMirrorInput = {
   gondiListings: OwnListing[];
   /** The item's listings on the mirror venue. */
   mirrors: MirrorListing[];
-  /** The grid the venue prices listings on; the mirror price rounds up onto it. */
+  /** The finest step the venue prices listings on; the mirror price rounds up onto its grid. */
   priceStep: bigint;
   /** How long before its expiration a mirror is placed again: `refreshMarginMs`. */
   refreshMarginMs: number;
   now: Date;
 };
 
-/** `price` raised by `markupPercent`, rounded up onto `priceStep`, so it never undercuts GONDI. */
+/**
+ * The step a listing at `price` (wei) is put on: its fourth significant digit, as OpenSea takes at
+ * most four (and so at most four decimals from 0.1 up), never finer than `priceStep`. Below 0.1
+ * OpenSea takes more decimals than `priceStep` (0.01234), so a price on it is still one it takes.
+ */
+export const listingStep = (price: bigint, priceStep: bigint) => {
+  const significant = 10n ** BigInt(Math.max(price.toString().length - 4, 0));
+  return significant > priceStep ? significant : priceStep;
+};
+
+/**
+ * `price` raised by `markupPercent`, rounded up onto the venue's grid (`listingStep`), so it never
+ * undercuts GONDI. A carry into the next digit lands on a power of ten, which every step divides.
+ */
 export const mirrorPrice = (price: bigint, markupPercent: number, priceStep: bigint) => {
   const raised = (price * (BPS + basisPoints(markupPercent)) + BPS - 1n) / BPS;
-  return ((raised + priceStep - 1n) / priceStep) * priceStep;
+  const step = listingStep(raised, priceStep);
+  return ((raised + step - 1n) / step) * step;
 };
 
 const isCancellable = (mirror: MirrorListing, now: Date) =>
