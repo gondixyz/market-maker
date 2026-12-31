@@ -242,6 +242,22 @@ describe('GondiMarket', () => {
     expect(api.competingReads).toEqual([]);
     expect(priceApi.competingReads.map((filter) => filter.collections)).toEqual([[1_234]]);
   });
+
+  test('holds a bid until GONDI takes its off-chain cancel, 5.5 minutes after its start', async () => {
+    const api = new StubApi();
+    const young = bid(2, 1, { status: 'OrderStatus.Active', cancelsOffChain: false });
+    const old = bid(1, 10, { status: 'OrderStatus.Active' });
+    api.active = [young, old];
+
+    const snapshot = await marketOn(api).snapshot(scope, new Date());
+    const heldUntil = (id: string) =>
+      snapshot.ownBids.find((own) => own.id === id)?.cancellableFrom?.getTime();
+
+    expect(heldUntil('2')).toBe(young.startTime.getTime() + 330_000);
+    expect(heldUntil('1')).toBe(old.startTime.getTime() + 330_000);
+    expect(heldUntil('2')).toBeGreaterThan(Date.now());
+    expect(heldUntil('1')).toBeLessThan(Date.now());
+  });
 });
 
 describe('GondiMarket trait bids', () => {
@@ -441,6 +457,7 @@ describe('GondiMarket bids', () => {
 
     expect(placed.id).toBe('42');
     expect(placed.placedAt.getTime() / 1_000).toBe(Number(madeOrders[0]?.startTime));
+    expect(placed.cancellableFrom?.getTime()).toBe(placed.placedAt.getTime() + 330_000);
     expect(cancelledOrderIds).toEqual([[42]]);
   });
 });
