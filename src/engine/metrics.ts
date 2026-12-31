@@ -159,6 +159,13 @@ const pnlMetrics = ({ pnl }: RoundReport): Metric[] => {
           : [{ labels: { collection: slug }, value: toUsd(unrealized, pnl.ethUsd) }],
       ),
     },
+    {
+      name: 'market_maker_average_cost_eth',
+      help: 'The average price paid for the items bought since lossLimits.since and still held, in ETH; absent with none.',
+      samples: pnl.collections.flatMap(({ slug, averageCost }) =>
+        averageCost === null ? [] : [{ labels: { collection: slug }, value: toEth(averageCost) }],
+      ),
+    },
   ];
 };
 

@@ -364,9 +364,15 @@ export const lossReport = ({
 /**
  * One collection's profit since `since`, in wei: `realized` is what its sales made net of fees
  * over what they cost, `unrealized` what its held items would make at their floor today, net of fees
- * and not clipped at zero, or `null` while items are held with no floor.
+ * and not clipped at zero, or `null` while items are held with no floor. `averageCost` is what each
+ * of those held items cost on average, or `null` with none.
  */
-export type CollectionPnl = { slug: string; realized: bigint; unrealized: bigint | null };
+export type CollectionPnl = {
+  slug: string;
+  realized: bigint;
+  unrealized: bigint | null;
+  averageCost: bigint | null;
+};
 
 /** The wallet's profit since `since`, one entry per collection it traded, with ETH's USD price. */
 export type PnlReport = { ethUsd: number; collections: CollectionPnl[] };
@@ -399,5 +405,7 @@ export const pnlOf = (
               heldProfit(position, itemFloor(position, floorPrice ?? 0n, traitFloors), feeBps),
             0n,
           );
-    return [{ slug, realized, unrealized }];
+    const cost = positions.reduce((total, position) => total + position.cost, 0n);
+    const averageCost = positions.length > 0 ? cost / BigInt(positions.length) : null;
+    return [{ slug, realized, unrealized, averageCost }];
   });
