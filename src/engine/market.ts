@@ -116,6 +116,10 @@ export type Fill = {
   /** What the buyer paid, in wei of ETH or WETH, before royalties and fees. */
   price: bigint;
   timestamp: Date;
+  /** The other wallet in the sale: the seller of a buy, the buyer of a sell; unset in a backtest. */
+  counterparty?: Address;
+  /** Where the sale happened, lowercase (`gondi`, `opensea`, ...); unset in a backtest. */
+  marketplace?: string;
 };
 
 /** What a sale of one of the collection's items is worth to the wallet. */

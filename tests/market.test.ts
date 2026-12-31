@@ -135,6 +135,36 @@ const BLUE = { type: 'Background', value: 'Blue' };
 const traitScope: BidScope = { kind: 'trait', trait: BLUE, slug: 'pudgypenguins', venue: 'gondi' };
 
 describe('GondiMarket', () => {
+  test('reads each fill with the other wallet and where it sold, GONDI as gondi', async () => {
+    const sale = (sender: string, receiver: string, marketPlace: string) => ({
+      price: eth('1'),
+      currencyAddress: zeroAddress,
+      sender,
+      receiver,
+      marketPlace,
+      timestamp: new Date('2030-01-01T00:00:00Z'),
+      nft: { tokenId: 1n, collection: { slug: 'pudgypenguins' } },
+    });
+    const wallet = gondi.account.address;
+    const other = '0x00000000000000000000000000000000000000aa';
+    const api = {
+      sales: async () => [
+        sale(other, wallet, 'MarketPlace.Native'),
+        sale(wallet, other, 'MarketPlace.OpenSea'),
+      ],
+    };
+    const market = new GondiMarket(gondi, api as unknown as GondiApi);
+
+    const fills = await market.fills(new Date('2029-12-01T00:00:00Z'));
+
+    expect(
+      fills.map(({ side, counterparty, marketplace }) => [side, counterparty, marketplace]),
+    ).toEqual([
+      ['buy', '0x00000000000000000000000000000000000000AA', 'gondi'],
+      ['sell', '0x00000000000000000000000000000000000000AA', 'opensea'],
+    ]);
+  });
+
   test('reads closed bids in full once, then only those that can have closed since', async () => {
     const api = new StubApi();
     const since = new Date(Date.now() - 10_000 * MINUTE);

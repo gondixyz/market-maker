@@ -63,6 +63,12 @@ const OPEN_LOAN_OFFER_STATUSES = [
 const OWN_LOAN_OFFERS_PAGE = 100;
 
 const NATIVE_MARKETPLACE = 'MarketPlace.Native';
+
+/** A sale's `MarketPlace.<Name>` as a lowercase name, GONDI's own `Native` as `gondi`. */
+const marketplaceOf = (marketPlace: string) =>
+  marketPlace === NATIVE_MARKETPLACE
+    ? 'gondi'
+    : marketPlace.replace(/^MarketPlace\./, '').toLowerCase();
 const ACTIVE_STATUS = 'OrderStatus.Active';
 const OWN_ORDERS_PAGE = 50;
 const CLOSED_STATUSES: OrderStatus[] = ['Executed', 'Cancelled', 'Expired'];
@@ -650,12 +656,15 @@ export class GondiMarket implements Market, LoanVenue {
           `a sale of ${sale.nft.collection.slug} #${sale.nft.tokenId} was paid in ${sale.currencyAddress}`,
         );
       }
+      const side = isAddressEqual(sale.receiver, this.account) ? 'buy' : 'sell';
       return {
         slug: sale.nft.collection.slug,
         tokenId: sale.nft.tokenId,
-        side: isAddressEqual(sale.receiver, this.account) ? 'buy' : 'sell',
+        side,
         price: sale.price,
         timestamp: sale.timestamp,
+        counterparty: getAddress(side === 'buy' ? sale.sender : sale.receiver),
+        marketplace: marketplaceOf(sale.marketPlace),
       };
     });
   }
