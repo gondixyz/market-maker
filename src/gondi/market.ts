@@ -10,6 +10,7 @@ import {
   zeroHash,
 } from 'viem';
 
+import { withGasHeadroom } from '../engine/gas';
 import type {
   BidScope,
   BidSnapshot,
@@ -113,8 +114,6 @@ type ClosedBidsRead = {
 };
 
 const BPS = 10_000n;
-/** How far over the estimate and the gas price a sale's gas limit and fee cap reach. */
-const GAS_HEADROOM_PERCENT = 120n;
 
 /** Seaport's ConduitController on Ethereum, which deploys and names every Seaport conduit. */
 const CONDUIT_CONTROLLER: Address = '0x00000000F9490004C11Cef243f5400493c00Ad63';
@@ -672,8 +671,8 @@ export class GondiMarket implements Market, LoanVenue {
       this.gondi.bcClient.estimateGas({ account: this.account, to: SEAPORT, data }),
       this.gondi.bcClient.getGasPrice(),
     ]);
-    const gas = (estimate * GAS_HEADROOM_PERCENT) / 100n;
-    const maxFeePerGas = (gasPrice * GAS_HEADROOM_PERCENT) / 100n;
+    const gas = withGasHeadroom(estimate);
+    const maxFeePerGas = withGasHeadroom(gasPrice);
     const proceeds = offer.netPrice - gas * maxFeePerGas;
     if (proceeds < minProceeds) {
       throw new Error(
