@@ -1493,6 +1493,24 @@ describe('Runner with a bid exit', () => {
     ]);
   });
 
+  test('lists an item bought back after its sale, once the index has dropped it', async () => {
+    const market = marketHolding([1n]);
+    const runner = runnerFor(market, [exitTask()], LOSS_LIMITS);
+    await runner.round();
+    market.exitBid = null;
+
+    await runner.round();
+    expect(market.placedListings).toEqual([]);
+
+    market.heldTokenIds = [];
+    await runner.round();
+    market.heldTokenIds = [1n];
+    await runner.round();
+
+    expect(market.exitSales).toHaveLength(1);
+    expect(market.placedListings.map((listing) => listing.scope.tokenId)).toEqual([1n]);
+  });
+
   test('sells one item a round, and no more than maxPerDay a day', async () => {
     const market = marketHolding([1n, 2n, 3n]);
     const runner = runnerFor(market, [exitTask({ maxPerDay: 2 })], LOSS_LIMITS);

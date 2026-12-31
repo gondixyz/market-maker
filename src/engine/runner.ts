@@ -463,8 +463,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
    */
   private readonly exitsByDay = new Map<string, number>();
   /**
-   * The items this run sold into offers, by `slug#tokenId`: the holdings index trails a sale by up
-   * to a minute, and such an item must not be sold or listed again.
+   * The items this run sold into offers, by `itemKey`, until the holdings index drops them: it
+   * trails a sale by up to a minute, and such an item must not be sold or listed again meanwhile.
+   * One held again after that was bought back.
    */
   private readonly exited = new Set<string>();
   /**
@@ -1159,9 +1160,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
     for (const key of this.listedSince.keys()) {
       if (key.startsWith(`${run.task.id}#`) && !heldKeys.has(key)) this.listedSince.delete(key);
     }
+    const reportedKeys = new Set(tokenIds.map((tokenId) => itemKey({ slug, tokenId })));
+    for (const key of this.exited) {
+      if (key.startsWith(`${slug}#`) && !reportedKeys.has(key)) this.exited.delete(key);
+    }
     const items: { tokenId: bigint; state: ListingItemState }[] = [];
     const orders: LiveOrder[] = [];
-    const held = tokenIds.filter((tokenId) => !this.exited.has(`${slug}#${tokenId}`));
+    const held = tokenIds.filter((tokenId) => !this.exited.has(itemKey({ slug, tokenId })));
     const mirrors =
       held.length > 0 || this.mirrored.has(run.task.id)
         ? await this.readMirrors(run.task)
@@ -1607,7 +1612,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       });
       return { status: 'failed' as const };
     }
-    this.exited.add(`${scope.slug}#${scope.tokenId}`);
+    this.exited.add(itemKey(scope));
     if (exit.rebuyCooldownMinutes > 0) {
       const until = new Date(now.getTime() + exit.rebuyCooldownMinutes * 60_000);
       const sales = this.exitSales.get(scope.slug) ?? [];

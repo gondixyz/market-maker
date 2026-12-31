@@ -88,8 +88,8 @@ and the README's "Download" say how to open them.
   closed bids it has read for the rest of the run instead of paging through them every round; and
   OpenSea lists a new offer only seconds after accepting it, so `OpenSeaMarket` counts an offer
   (or a listing) it posted among the wallet's own until a read shows it, it is cancelled, or two minutes pass. The
-  `Runner` also keeps, in memory, the items it sold into other bids (the holdings index trails a
-  sale), what each such sale brought in while its `rebuyCooldownMinutes` last, so a restart lets the
+  `Runner` also keeps, in memory, the items it sold into other bids until the holdings index
+  drops them (it trails a sale), what each such sale brought in while its `rebuyCooldownMinutes` last, so a restart lets the
   collection's bids top it again, each `bidExit`'s count of sales per UTC day, which a restart starts again, when it first found
   each listed item held, where a listing's `decay` starts, so a restart lists at full price again,
   each task's `reference` moving averages, which a restart seeds again from GONDI's floor history (a
