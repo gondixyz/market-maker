@@ -68,6 +68,8 @@ const listingsPage = z.object({ listings: z.array(listing), next: z.string().nul
 
 const postedOffer = z.object({ order_hash: z.string().transform((value) => value as Hash) });
 
+const contract = z.object({ collection: z.string() });
+
 const collection = z.object({
   fees: z.array(z.object({ fee: z.number(), recipient: address, required: z.boolean() })),
   collection_offers_enabled: z.boolean(),
@@ -213,6 +215,12 @@ const wireParameters = ({ parameters }: SignedOrder) => {
  *   tops out at 100). Each offer carries `order_hash`, `protocol_data.parameters` (the Seaport
  *   order, amounts as decimal strings), `remaining_quantity`, `status` and `criteria`.
  * - `GET offers/collection/{slug}/all?maker=` lists one maker's offers of every kind on it.
+ * - `GET chain/ethereum/contract/{address}` names the collection a contract belongs to on
+ *   OpenSea as `collection`, its slug (https://docs.opensea.io/reference/get_contract). OpenSea
+ *   renames slugs (V1 Punks moved from `official-v1-punks` to `prepunks-wrapped`, and the old one
+ *   answers 404), so the bot falls back to it when OpenSea does not know GONDI's slug. A contract
+ *   can hold several collections (an Art Blocks core holds hundreds of projects), so GONDI's slug
+ *   comes first.
  * - `GET collections/{slug}` carries `fees` (`fee` in percent, `recipient`, `required`;
  *   https://docs.opensea.io/reference/get_collection), which an offer must pay
  *   (https://docs.opensea.io/docs/opensea-fees).
@@ -243,6 +251,16 @@ const wireParameters = ({ parameters }: SignedOrder) => {
  *   `fulfillAdvancedOrder` answer, whose arguments are `advancedOrder`, `criteriaResolvers`,
  *   `fulfillerConduitKey` and `recipient`.
  */
+/** A refusal from OpenSea's API, with the HTTP status it answered. */
+export class OpenSeaApiError extends Error {
+  constructor(
+    readonly status: number,
+    reason: string,
+  ) {
+    super(`OpenSea answered ${status}: ${reason}`);
+  }
+}
+
 export class OpenSeaApi {
   constructor(
     private readonly apiKey: string,
@@ -268,6 +286,11 @@ export class OpenSeaApi {
           !candidate.criteria.traits?.length &&
           !candidate.criteria.numeric_traits?.length,
       );
+  }
+
+  /** The slug OpenSea knows the Ethereum contract `address`'s collection by. */
+  async collectionSlug(address: Address): Promise<string> {
+    return contract.parse(await this.request(`chain/ethereum/contract/${address}`)).collection;
   }
 
   async collection(slug: string): Promise<OpenSeaCollection> {
@@ -386,7 +409,7 @@ export class OpenSeaApi {
     const payload: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
       const errors = (payload as { errors?: unknown[] } | undefined)?.errors;
-      throw new Error(`OpenSea answered ${response.status}: ${String(errors?.[0] ?? 'no reason')}`);
+      throw new OpenSeaApiError(response.status, String(errors?.[0] ?? 'no reason'));
     }
     return payload;
   }
