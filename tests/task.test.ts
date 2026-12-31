@@ -300,6 +300,8 @@ describe('parseTasksFile listings', () => {
       'an OpenSea listing under 15 minutes',
       { tokenId: undefined, openSeaListing: { expirationMinutes: 10 } },
     ],
+    ['trait pricing on one token id', { traits: [{ type: 'Eyes', value: 'Zombie' }] }],
+    ['an empty list of traits', { tokenId: undefined, traits: [] }],
     ['a loan offer on one token id', { loanOffer: {} }],
     ['a loan of 0% of the price', { tokenId: undefined, loanOffer: { principalPercent: 0 } }],
     [

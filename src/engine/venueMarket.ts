@@ -23,10 +23,15 @@ export type Venues = { gondi?: BidVenue; opensea?: BidVenue & ExitVenue & Mirror
  * OpenSea's, and its sale goes to the venue of the bid it takes.
  */
 export class VenueMarket implements Market {
+  /** `market`'s trait listings, unset when it has none. */
+  readonly traitListing?: Market['traitListing'];
+
   constructor(
     private readonly market: Market,
     private readonly venues: Venues,
-  ) {}
+  ) {
+    this.traitListing = market.traitListing?.bind(market);
+  }
 
   get account() {
     return this.market.account;

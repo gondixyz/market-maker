@@ -155,6 +155,9 @@ const taskFields = {
   maxPrice: ether,
 };
 
+/** A trait as the collection's metadata names it, e.g. `Eyes: Zombie`, matched exactly. */
+const trait = z.object({ type: z.string().min(1), value: z.string().min(1) });
+
 /**
  * What every bid kind takes. Its floor and items held are those of what it can fill with: the
  * collection for a collection bid, the items with the trait for a trait bid. A trait bid competes
@@ -239,7 +242,7 @@ const task = z
       ...bidFields,
       kind: z.literal('traitBid'),
       /** The trait as the collection's metadata names it, matched exactly. */
-      trait: z.object({ type: z.string().min(1), value: z.string().min(1) }),
+      trait,
     }),
     /**
      * A listing of one item the wallet owns or, without `tokenId`, of every item of the collection
@@ -269,6 +272,12 @@ const task = z
           everyHours: z.number().positive(),
         })
         .optional(),
+      /**
+       * Price each held item that has one of these traits against the other listings of its trait
+       * rather than the whole collection, so an item bought for a sought-after trait is not sold at
+       * the collection's floor; see `itemListingMarket`. Off when omitted.
+       */
+      traits: z.array(trait).min(1).optional(),
       /**
        * Also sell a held item into the collection bid of another wallet that pays most, on GONDI or
        * on OpenSea, with a transaction, when that pays at least what the item cost, or, once it has been held `afterHours`, loses at most
@@ -365,6 +374,10 @@ const task = z
   .refine((task) => task.kind !== 'listing' || !task.openSeaListing || task.tokenId === undefined, {
     message: 'openSeaListing lists the inventory, so it takes a listing without tokenId',
     path: ['openSeaListing'],
+  })
+  .refine((task) => task.kind !== 'listing' || !task.traits || task.tokenId === undefined, {
+    message: 'traits prices the inventory, so it takes a listing without tokenId',
+    path: ['traits'],
   })
   .refine((task) => task.kind !== 'listing' || !task.loanOffer || task.tokenId === undefined, {
     message: 'loanOffer lends against the inventory, so it takes a listing without tokenId',

@@ -6,6 +6,7 @@ import {
   decideListing,
   isCrossed,
   type ItemCost,
+  itemListingMarket,
   type ListingDecision,
   type ListingWaitReason,
   refreshMarginMs,
@@ -23,6 +24,7 @@ import type {
   MirrorListing,
   OwnBid,
   OwnListing,
+  TraitListing,
   Venue,
 } from './market';
 import { decideMirror } from './mirror';
@@ -282,38 +284,46 @@ const commitmentOf = (bids: OwnBid[]) => {
 };
 
 /**
- * The tasks that bid one collection's WETH together: collection bids of the same collection share
- * a key, every other task has its own.
+ * The tasks that bid one collection's WETH together: the collection and trait bids of the same
+ * collection share a key, every other task has its own.
  */
 const exposureKey = (task: Task) =>
-  task.kind === 'collectionBid' ? `collection:${task.collection}` : `task:${task.id}`;
+  task.kind === 'listing' ? `task:${task.id}` : `collection:${task.collection}`;
 
 /**
- * Whether `run` and `other` share WETH against `exposureLimit`: collection bids of one collection
- * on different venues. Each holds the same WETH, and `maxItems` counts what the wallet holds of the
- * collection, so a fill on either venue stops both on the next round. Bids on one venue still add
- * up, since they can fill one after another before the next round counts the items.
+ * Whether `run` and `other` share WETH against `exposureLimit`: bids of one collection in
+ * different lanes (see `laneOf`). Each holds the same WETH, and the wallet's WETH balance, which
+ * every bid checks its own price against, still stops a second buy that leaves too little of it.
+ * Collection bids on one venue still add up, since they can fill one after another before the next
+ * round counts the items.
  */
 const sharesWeth = (run: TaskRun, other: TaskRun) =>
-  exposureKey(run.task) === exposureKey(other.task) && venueOf(run.task) !== venueOf(other.task);
-
-const venueOf = (task: Task) => (task.kind === 'listing' ? undefined : task.venue);
+  exposureKey(run.task) === exposureKey(other.task) && laneOf(run.task) !== laneOf(other.task);
 
 /**
- * What `runs` commit together against `exposureLimit`: per collection, the most any one venue's
- * tasks commit, the venues sharing WETH (see `sharesWeth`), summed over the collections.
+ * What a bid shares its collection's WETH across: a collection bid its venue, so a GONDI and an
+ * OpenSea bid count once, and each trait bid its own lane, so it counts once beside them too.
+ */
+const laneOf = (task: Task) => {
+  if (task.kind === 'listing') return undefined;
+  return task.kind === 'traitBid' ? `trait:${task.id}` : `venue:${task.venue}`;
+};
+
+/**
+ * What `runs` commit together against `exposureLimit`: per collection, the most any one lane's
+ * tasks commit, the lanes sharing WETH (see `sharesWeth`), summed over the collections.
  */
 const exposureOf = (runs: TaskRun[]) => {
   const collections = new Map<string, Map<string | undefined, bigint>>();
   for (const run of runs) {
-    const venues = collections.get(exposureKey(run.task)) ?? new Map<string | undefined, bigint>();
-    const venue = venueOf(run.task);
-    venues.set(venue, (venues.get(venue) ?? 0n) + run.commitment);
-    collections.set(exposureKey(run.task), venues);
+    const lanes = collections.get(exposureKey(run.task)) ?? new Map<string | undefined, bigint>();
+    const lane = laneOf(run.task);
+    lanes.set(lane, (lanes.get(lane) ?? 0n) + run.commitment);
+    collections.set(exposureKey(run.task), lanes);
   }
   return [...collections.values()].reduce(
-    (total, venues) =>
-      total + [...venues.values()].reduce((most, sum) => (sum > most ? sum : most), 0n),
+    (total, lanes) =>
+      total + [...lanes.values()].reduce((most, sum) => (sum > most ? sum : most), 0n),
     0n,
   );
 };
@@ -975,9 +985,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
    */
   private async advanceInventory(run: TaskRun<ListingTask>) {
     const slug = run.task.collection;
-    const [listingMarket, tokenIds] = await Promise.all([
+    const [listingMarket, tokenIds, traitListings] = await Promise.all([
       this.market.listingMarket(slug),
       this.market.heldItems(slug),
+      this.traitListingsOf(run.task),
     ]);
     const itemListings = await Promise.allSettled(
       tokenIds.map((tokenId) => this.market.itemListing({ slug, tokenId }, this.startedAt)),
@@ -1017,7 +1028,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
       if (itemListing.status === 'rejected') unread.add(tokenId);
       try {
         if (itemListing.status === 'rejected') throw itemListing.reason;
-        const snapshot = { ...listingMarket, ...itemListing.value };
+        const snapshot = {
+          ...itemListingMarket(listingMarket, tokenId, traitListings),
+          ...itemListing.value,
+        };
         const now = this.now();
         const decision = decideInventoryItem({
           task: run.task,
@@ -1042,6 +1056,16 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (loanBook) await this.lendItems(run.task, loanBook, gondiListings, unread);
     run.orders = orders;
     this.update(run, { status: 'listingInventory', items });
+  }
+
+  /**
+   * The listings of the task's `traits` this round, none without them or on a market that cannot
+   * tell, which lists every item against the whole collection.
+   */
+  private async traitListingsOf(task: ListingTask): Promise<TraitListing[]> {
+    if (!task.traits || !this.market.traitListing) return [];
+    const traitListing = this.market.traitListing.bind(this.market);
+    return Promise.all(task.traits.map((trait) => traitListing(task.collection, trait)));
   }
 
   /**

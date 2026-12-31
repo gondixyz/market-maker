@@ -105,6 +105,17 @@ export type ItemListing = {
   owned: boolean;
 };
 
+/** One trait's side of a listing decision: the items with it, held and listed by others. */
+export type TraitListing = {
+  trait: Trait;
+  /** The token ids of the items with the trait the wallet holds. */
+  held: bigint[];
+  /** The cheapest active listing of an item with the trait another wallet holds, or `null`. */
+  lowestCompetingAsk: bigint | null;
+  /** Whether `lowestCompetingAsk` is a GONDI listing; unset when the market cannot tell. */
+  lowestCompetingAskOnGondi?: boolean;
+};
+
 /** Everything one decision about a listing needs. */
 export type ListingSnapshot = ListingMarket & ItemListing;
 
@@ -260,6 +271,12 @@ export interface Market extends ExitVenue {
   /** The token ids of the collection's items the wallet holds. */
   heldItems(slug: string): Promise<bigint[]>;
   listingMarket(slug: string): Promise<ListingMarket>;
+  /**
+   * The items with `trait` the wallet holds and the cheapest one listed by another wallet, for a
+   * listing's `traits`; unset when the market cannot tell, and the listing prices every item
+   * against the whole collection.
+   */
+  traitListing?(slug: string, trait: Trait): Promise<TraitListing>;
   /** Reads one item of the collection; call `listingMarket` for the collection first. */
   itemListing(scope: ListingScope, since: Date): Promise<ItemListing>;
   /** Lists the item. There is no listing cancel: one costs a transaction, so it is never automatic. */

@@ -254,6 +254,29 @@ describe('Runner', () => {
     ]);
   });
 
+  test('counts trait bids on a collection once beside its collection bid', async () => {
+    const market = new FakeMarket();
+    const zombie = { kind: 'traitBid', trait: { type: 'Eyes', value: 'Zombie' } };
+    const runner = runnerFor(
+      market,
+      [
+        task('collection'),
+        task('zombie-eyes', zombie),
+        task('zombie-fur', { ...zombie, trait: { type: 'Fur', value: 'Zombie' } }),
+        task('azuki', { collection: 'azuki' }),
+        task('bayc', { collection: 'boredapeyachtclub' }),
+      ],
+      { exposureLimit: '16.02' },
+    );
+
+    await runner.round();
+
+    expect([market.placed.map((bid) => bid.scope.slug), runner.states().get('bayc')]).toEqual([
+      ['pudgypenguins', 'pudgypenguins', 'pudgypenguins', 'azuki'],
+      { status: 'waiting', reason: 'exposureLimit' },
+    ]);
+  });
+
   test('counts an offer a wait leaves up against the exposure limit of the other tasks', async () => {
     const gondi = new FakeMarket();
     const openSea = new FakeMarket();
@@ -792,6 +815,20 @@ describe('Runner with an inventory listing', () => {
     expect(market.placedListings.map((listing) => listing.price)).toEqual([
       eth('9.99'),
       eth('9.99'),
+    ]);
+  });
+
+  test('lists an item with one of its traits against that trait, the rest against the collection', async () => {
+    const market = new FakeMarket();
+    market.heldTokenIds = [1n, 2n];
+    const zombie = { type: 'Eyes', value: 'Zombie' };
+    market.traitListings = [{ trait: zombie, held: [2n], lowestCompetingAsk: eth('11') }];
+
+    await runnerFor(market, [{ ...inventory(), traits: [zombie] }]).round();
+
+    expect(market.placedListings.map((listing) => [listing.scope.tokenId, listing.price])).toEqual([
+      [1n, eth('9.99')],
+      [2n, eth('10.99')],
     ]);
   });
 
