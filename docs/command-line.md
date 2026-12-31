@@ -45,7 +45,10 @@ same moment. ETH's USD price stays at the recording's.
 cancelling a listing costs a transaction, so the bot never does it (see Listings below).
 `bun start cancel-all tasks.json` cancels the bids for a run that is no longer alive (it crashed, was
 killed, or the machine slept). It does not stop a run that is still going, which bids again on its
-next round: stop that one with `Ctrl+C`.
+next round: stop that one with `Ctrl+C`. GONDI and OpenSea refuse to cancel a bid in its first
+minutes; either command cancels the rest, fails naming that bid and when it can be cancelled, and is
+run again from then. A task that halts on a fill or a floor move withdraws such a bid itself, on the
+first round after it can.
 
 Set `MARKET_MAKER_RPC_URL` to your own Ethereum RPC endpoint for reliable balance reads. Instead of
 `MARKET_MAKER_PRIVATE_KEY`, `MARKET_MAKER_PRIVATE_KEY_FILE` can name a file holding the key, such as

@@ -104,7 +104,7 @@ const byNewest = (first: OwnBid, second: OwnBid) =>
   second.id.localeCompare(first.id, 'en', { numeric: true });
 
 /** The bids of `bids` the marketplace takes an off-chain cancel of at `now`. */
-const cancellableAt = (bids: OwnBid[], now: Date) =>
+export const cancellableAt = (bids: OwnBid[], now: Date) =>
   bids.filter((bid) => bid.cancellableFrom === undefined || bid.cancellableFrom <= now);
 
 /** Whether a fill leaves the task bidding, held back by what the wallet holds instead. */
@@ -224,7 +224,7 @@ const wallDecision = (
  * marketplace will not cancel yet (`cancellableFrom`) is left up: while one is off the ladder, the
  * task places nothing beside it, and a wait cancels only the bids it can, so a later round
  * withdraws the rest.
- * A halt still names every active bid, since a halted task gets no later round to withdraw them.
+ * A halt does the same, and the runner withdraws what it left up in the rounds after it.
  * At `maxItems`, a ladder's `wallItems` keeps its lower offers up instead (`wallDecision`); a
  * `wallOnly` ladder keeps only those lower offers below `maxItems` too (`offerPrices`).
  * While a `bidExit` sale is in its cooldown, every price is held under `rebuyCeiling`; when that
@@ -262,13 +262,13 @@ const reconcileBids = ({
   const withdrawable = cancellableAt(activeBids, now);
   const wanted = wantedQuantity(task, snapshot);
   if (!keepsBiddingAfterFills(task) && wanted <= 0) {
-    return { type: 'halt', reason: 'filled', cancel: activeBids };
+    return { type: 'halt', reason: 'filled', cancel: withdrawable };
   }
   if (isCrossed(snapshot.floorPrice, snapshot.bestCompetingBid)) {
     return { type: 'wait', reason: 'crossedBook', cancel: withdrawable };
   }
   if (floorMoved(task, snapshot.floorPrice, referenceFloor)) {
-    return { type: 'halt', reason: 'floorMoved', cancel: activeBids };
+    return { type: 'halt', reason: 'floorMoved', cancel: withdrawable };
   }
   if (lossLimitReached) return { type: 'wait', reason: 'lossLimit', cancel: withdrawable };
   if (wanted <= 0) {
