@@ -871,17 +871,44 @@ export class GondiMarket implements Market, LoanVenue {
    * wallet is left out, as GONDI's floor does: nobody else can buy at its price.
    */
   private async lowestCompetingAsk(collectionId: number) {
-    const { orders } = await this.priceApi.orders({
-      side: 'ASK',
-      collections: [collectionId],
-      orderTypes: ['SINGLE_NFT'],
-      excludeMakers: [this.account],
-      taker: zeroAddress,
-      currencies: [zeroAddress, WETH],
-      sortBy: [{ field: 'PRICE', order: 'ASC' }],
-      limit: 1,
-    });
+    const orders = await this.liveCompetingOrders(
+      {
+        side: 'ASK',
+        collections: [collectionId],
+        orderTypes: ['SINGLE_NFT'],
+        taker: zeroAddress,
+        currencies: [zeroAddress, WETH],
+        sortBy: [{ field: 'PRICE', order: 'ASC' }],
+      },
+      (live) => live.length > 0,
+    );
     return orders.at(0);
+  }
+
+  /**
+   * Other wallets' orders matching `filter` on the price API, in its order, a page at a time until
+   * `isEnough` of them, the book ends, or `MAX_BOOK_PAGES` pages are read. Orders past their
+   * expiration are left out, which the API can still report active.
+   */
+  private async liveCompetingOrders(
+    filter: OrdersFilter,
+    isEnough: (orders: ApiOrder[]) => boolean,
+  ) {
+    const now = Date.now();
+    const live: ApiOrder[] = [];
+    let after: string | undefined;
+    for (let page = 0; page < MAX_BOOK_PAGES; page += 1) {
+      const { orders, nextCursor } = await this.priceApi.orders({
+        ...filter,
+        excludeMakers: [this.account],
+        limit: BOOK_PAGE,
+        after,
+      });
+      live.push(...orders.filter((order) => order.expiration.getTime() > now));
+      if (!nextCursor || isEnough(live)) break;
+      after = nextCursor;
+    }
+    return live;
   }
 
   private async ownListings(scope: ListingScope, collectionId: number, since: Date) {
@@ -1005,10 +1032,9 @@ export class GondiMarket implements Market, LoanVenue {
   }
 
   /**
-   * The WETH bids of `book` that hold its best `levels` price levels, best first, the wallet's own
-   * excluded: one order for one level, else the book a page at a time until it holds that many
-   * distinct prices, ends, or `MAX_BOOK_PAGES` pages are read. Fewer levels than asked leave
-   * `level` pricing without a price, so a book cut short waits rather than bids too high.
+   * The live WETH bids of `book` that hold its best `levels` price levels, best first, the wallet's
+   * own excluded (`liveCompetingOrders`). Fewer levels than asked leave `level` pricing without a
+   * price, so a book cut short waits rather than bids too high.
    */
   private bookOrders(book: BookFilter, levels: number) {
     const [collectionId] = book.collections ?? [];
@@ -1017,24 +1043,16 @@ export class GondiMarket implements Market, LoanVenue {
       : this.readBookOrders(book, levels);
   }
 
-  private async readBookOrders(book: BookFilter, levels: number) {
-    const orders: ApiOrder[] = [];
-    let after: string | undefined;
-    for (let page = 0; page < MAX_BOOK_PAGES; page += 1) {
-      const read = await this.priceApi.orders({
+  private readBookOrders(book: BookFilter, levels: number) {
+    return this.liveCompetingOrders(
+      {
         side: 'BID',
         ...book,
-        excludeMakers: [this.account],
         currencies: [WETH],
         sortBy: [{ field: 'PRICE', order: 'DESC' }],
-        limit: levels === 1 ? 1 : BOOK_PAGE,
-        after,
-      });
-      orders.push(...read.orders);
-      if (!read.nextCursor || bidLevels(orders).length >= levels) break;
-      after = read.nextCursor;
-    }
-    return orders;
+      },
+      (live) => bidLevels(live).length >= levels,
+    );
   }
 
   /**

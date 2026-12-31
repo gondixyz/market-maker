@@ -145,6 +145,9 @@ class StubApi {
   }
 }
 
+/** The expiration of an order the API still reports active after it expired. */
+const EXPIRED = { expiration: new Date(Date.now() - MINUTE) };
+
 const gondi = {
   account: { address: '0x0000000000000000000000000000000000000001' },
   bcClient: { readContract: async () => 0n },
@@ -477,14 +480,31 @@ describe('GondiMarket competing bid levels', () => {
   });
   const book = (prices: bigint[]) => prices.map((price, index) => bid(500 + index, 1, { price }));
 
-  test('reads one order for the best bid alone', async () => {
+  test('reads one page for the best bid alone', async () => {
     const api = new StubApi();
     api.competing = book([9n, 8n, 7n]);
 
     const snapshot = await marketOn(api).snapshot(scope, new Date());
 
     expect([snapshot.bestCompetingBid, snapshot.competingBidLevels]).toEqual([9n, [9n]]);
-    expect(api.competingReads.map((filter) => filter.limit)).toEqual([1]);
+    expect(api.competingReads.map((filter) => filter.limit)).toEqual([20]);
+  });
+
+  test.each([
+    ['on the first page', 1],
+    ['filling the first page', 20],
+  ])('skips expired bids the API still reports active, %s', async (_case, expiredCount) => {
+    const api = new StubApi();
+    api.competing = [
+      ...book(Array(expiredCount).fill(9n)).map((order) => ({ ...order, ...EXPIRED })),
+      ...book([7n, 6n]),
+    ];
+
+    const best = await marketOn(api).snapshot(scope, new Date());
+    const levels = await marketOn(api).snapshot(levelsScope(2), new Date());
+
+    expect([best.bestCompetingBid, best.bestCompetingBidOnGondi]).toEqual([7n, true]);
+    expect(levels.competingBidLevels).toEqual([7n, 6n]);
   });
 
   test('pages the book until it holds the levels the scope asks for', async () => {
@@ -620,6 +640,30 @@ describe('GondiMarket.listingMarket', () => {
 
     expect(book.lowestCompetingAsk).toBe(eth('2.32'));
   });
+
+  test.each([
+    ['a live one behind it', 1, [eth('2')], eth('2')],
+    ['a live one on the next page', 20, [eth('2')], eth('2')],
+    ['no live one', 1, [], null],
+  ])(
+    'leaves out an expired listing the API still reports active: %s',
+    async (_case, expiredCount, livePrices, expected) => {
+      const api = new StubApi();
+      api.competing = [
+        ...Array.from({ length: expiredCount }, (_, index) =>
+          bid(100 + index, 1, { price: eth('1'), isAsk: true, ...EXPIRED }),
+        ),
+        ...livePrices.map((price, index) => bid(200 + index, 1, { price, isAsk: true })),
+      ];
+
+      const book = await new GondiMarket(
+        { ...gondi, isApprovedNFTForAll: async () => true } as unknown as Gondi,
+        api as unknown as GondiApi,
+      ).listingMarket('pudgypenguins');
+
+      expect(book.lowestCompetingAsk).toBe(expected);
+    },
+  );
 });
 
 describe('GondiMarket best price venues', () => {
@@ -662,12 +706,11 @@ describe('GondiMarket.floorHistory', () => {
 describe('GondiMarket top of book', () => {
   test("takes each side's best live GONDI order, the wallet's own included", async () => {
     const api = new StubApi();
-    const expired = { expiration: new Date(Date.now() - MINUTE) };
     api.reservedAsks = [bid(5, 1, { price: eth('2.45'), isAsk: true })];
     api.gondiBook = {
-      BID: [bid(1, 1, { price: eth('3'), ...expired }), bid(2, 1, { price: eth('2.4') })],
+      BID: [bid(1, 1, { price: eth('3'), ...EXPIRED }), bid(2, 1, { price: eth('2.4') })],
       ASK: [
-        bid(3, 1, { price: eth('2.5'), isAsk: true, ...expired }),
+        bid(3, 1, { price: eth('2.5'), isAsk: true, ...EXPIRED }),
         bid(4, 1, { price: eth('2.6'), isAsk: true }),
       ],
     };

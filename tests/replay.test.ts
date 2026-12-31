@@ -204,6 +204,16 @@ describe('PriceReplay', () => {
     expect(unknown.orders).toEqual([]);
   });
 
+  test('serves orders that are live on the wall clock, days into a replay', async () => {
+    const now = at(7 * 24 * 60);
+    const { orders } = await new PriceReplay(history(), 1, now).orders({
+      side: 'ASK',
+      collections: [7],
+    });
+
+    expect(orders.map((order) => order.expiration > now())).toEqual([true]);
+  });
+
   test('holds ETH at the recorded USD price', async () => {
     expect(await new PriceReplay(history(), 1).currencyUsdPrice()).toBe(3000);
   });
