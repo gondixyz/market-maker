@@ -168,6 +168,37 @@ const bidDecision = (
 };
 
 /**
+ * What a task at its `maxItems` does with a ladder's `wallItems`: keeps the ladder's lower offers
+ * up, without the top one, each for what is left of `wallItems` past `maxItems` (and of
+ * `quantity`, after `maxHeldValue`), priced and paid for like any bid. `null`, so the task waits on
+ * `maxItemsHeld` as without a wall, when the ladder has no wall, the wallet holds
+ * `maxItems + wallItems` already, there is no lower offer to keep, or the wall cannot be paid for.
+ */
+const wallDecision = (
+  task: BidTask,
+  snapshot: BidSnapshot,
+  referencePrice: bigint | null,
+  exposureAvailable: bigint,
+  activeBids: OwnBid[],
+  now: Date,
+  pollSeconds: number,
+): Decision | null => {
+  const wallItems = task.ladder?.wallItems;
+  if (wallItems === undefined || task.maxItems === undefined) return null;
+  const wanted = Math.min(task.quantity, task.maxItems + wallItems - snapshot.held);
+  const prices = ladderPrices(task, snapshot, referencePrice).slice(1);
+  const price = prices.at(0);
+  if (wanted <= 0 || price === undefined) return null;
+  const quantity =
+    task.maxHeldValue === undefined
+      ? wanted
+      : valueCappedQuantity(task.maxHeldValue, snapshot, price, wanted);
+  if (quantity === null || quantity <= 0) return null;
+  if (waitReason(price * BigInt(quantity), snapshot, exposureAvailable)) return null;
+  return bidDecision(prices, quantity, activeBids, task, now, pollSeconds);
+};
+
+/**
  * Decides what a task does with its bids this round, from one snapshot. Pure: the runner carries
  * the decision out. Buying the whole `quantity` or a floor move halts the task; with `maxItems` or
  * `maxHeldValue` a fill does not, and the task withdraws its bid only while the wallet holds that
@@ -183,6 +214,7 @@ const bidDecision = (
  * task places nothing beside it, and a wait cancels only the bids it can, so a later round
  * withdraws the rest.
  * A halt still names every active bid, since a halted task gets no later round to withdraw them.
+ * At `maxItems`, a ladder's `wallItems` keeps its lower offers up instead (`wallDecision`).
  * With a `resalePrice`, a wait on what the wallet holds, commits or has lost (`RESALE_WAITS`) keeps one offer
  * for one item at that price instead (`resale`), when the wallet's WETH and allowance cover it.
  */
@@ -223,7 +255,23 @@ const reconcileBids = ({
     return { type: 'halt', reason: 'floorMoved', cancel: activeBids };
   }
   if (lossLimitReached) return { type: 'wait', reason: 'lossLimit', cancel: withdrawable };
-  if (wanted <= 0) return { type: 'wait', reason: 'maxItemsHeld', cancel: withdrawable };
+  if (wanted <= 0) {
+    return (
+      wallDecision(
+        task,
+        snapshot,
+        referencePrice,
+        exposureAvailable,
+        activeBids,
+        now,
+        pollSeconds,
+      ) ?? {
+        type: 'wait',
+        reason: 'maxItemsHeld',
+        cancel: withdrawable,
+      }
+    );
+  }
   const prices = ladderPrices(task, snapshot, referencePrice);
   const price = prices.at(0) ?? null;
   const quantity =

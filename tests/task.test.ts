@@ -25,6 +25,7 @@ describe('parseTasksFile', () => {
     ['a ladder without a spacing', { ladder: { offers: 3 } }],
     ['a ladder spacing of zero', { ladder: { offers: 3, spacing: '0' } }],
     ['a ladder gap of zero levels', { ladder: { offers: 3, gapLevels: 0 } }],
+    ['a ladder wall of zero items', { ladder: { offers: 3, gapLevels: 5, wallItems: 0 } }],
     ['a ladder gap of more than 100 levels', { ladder: { offers: 3, gapLevels: 101 } }],
     [
       'a ladder with both a spacing and a gap',
@@ -128,6 +129,14 @@ describe('parseTasksFile ladder', () => {
     expect(taskOf({ ladder: { offers: 10, gapLevels: 5 } }).ladder).toEqual({
       offers: 10,
       gapLevels: 5,
+    });
+  });
+
+  test('reads a wall', () => {
+    expect(taskOf({ ladder: { offers: 6, gapLevels: 5, wallItems: 1 } }).ladder).toEqual({
+      offers: 6,
+      gapLevels: 5,
+      wallItems: 1,
     });
   });
 
