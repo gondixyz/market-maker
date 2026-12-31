@@ -1,7 +1,8 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 
+import { belowBy } from '../src/engine/basisPoints';
 import { dayStart } from '../src/engine/pnl';
-import { belowBy, nextReference } from '../src/engine/reference';
+import { nextReference } from '../src/engine/reference';
 import { type RoundReport, Runner } from '../src/engine/runner';
 import { VenueMarket } from '../src/engine/venueMarket';
 import {
@@ -254,6 +255,124 @@ describe('Runner', () => {
     ]);
   });
 
+  test('counts trait bids on a collection once beside its collection bid', async () => {
+    const market = new FakeMarket();
+    const zombie = { kind: 'traitBid', trait: { type: 'Eyes', value: 'Zombie' } };
+    const runner = runnerFor(
+      market,
+      [
+        task('collection'),
+        task('zombie-eyes', zombie),
+        task('zombie-fur', { ...zombie, trait: { type: 'Fur', value: 'Zombie' } }),
+        task('azuki', { collection: 'azuki' }),
+        task('bayc', { collection: 'boredapeyachtclub' }),
+      ],
+      { exposureLimit: '16.02' },
+    );
+
+    await runner.round();
+
+    expect([market.placed.map((bid) => bid.scope.slug), runner.states().get('bayc')]).toEqual([
+      ['pudgypenguins', 'pudgypenguins', 'pudgypenguins', 'azuki'],
+      { status: 'waiting', reason: 'exposureLimit' },
+    ]);
+  });
+
+  describe('with trait bids on six collections', () => {
+    const slugs = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const zombie = { type: 'Eyes', value: 'Zombie' };
+    const traitTasks = slugs.map((collection) =>
+      task(`${collection}-zombie`, {
+        kind: 'traitBid',
+        collection,
+        trait: zombie,
+        expirationMinutes: 60,
+      }),
+    );
+    const turnsOf = (market: FakeMarket) =>
+      market.snapshotScopes
+        .splice(0)
+        .filter((scope) => scope.kind === 'trait')
+        .map((scope) => scope.slug);
+
+    test('advances four collections a round, in turns, and every collection bid', async () => {
+      const market = new FakeMarket();
+      const runner = runnerFor(market, [task('punks'), ...traitTasks]);
+      const rounds: string[][] = [];
+
+      for (let round = 0; round < 3; round += 1) {
+        await runner.round();
+        rounds.push(turnsOf(market));
+      }
+
+      expect(rounds.map((round) => round.toSorted())).toEqual([
+        ['a', 'b', 'c', 'd'],
+        ['a', 'b', 'e', 'f'],
+        ['c', 'd', 'e', 'f'],
+      ]);
+      expect(runner.states().get('punks')).toMatchObject({ status: 'bidding' });
+    });
+
+    test('refreshes a bid that would lapse before its next turn', async () => {
+      const market = new FakeMarket();
+      let now = NOW;
+      const runner = new Runner(market, tasksFileOf(traitTasks), NOW, () => now);
+      const placedOn = (slug: string) =>
+        market.placed.filter((bid) => bid.scope.slug === slug).length;
+      await runner.round();
+      now = new Date(NOW.getTime() + 25 * 60_000);
+      await runner.round();
+      expect(placedOn('a')).toBe(2);
+    });
+
+    test.each([
+      ['fell 1%', '9.9', ['a', 'c', 'd', 'e', 'f']],
+      ['fell less than 1%', '9.95', ['c', 'd', 'e', 'f']],
+    ])(
+      'advances in the same round the collections due, for a floor that %s',
+      async (_case, floor, expected) => {
+        const market = new FakeMarket();
+        const collectionTasks = slugs.map((collection) => task(collection, { collection }));
+        const runner = runnerFor(market, [...collectionTasks, ...traitTasks]);
+        await runner.round();
+        await runner.round();
+        market.collectionFloors.a = eth(floor);
+        turnsOf(market);
+
+        await runner.round();
+
+        expect(turnsOf(market).toSorted()).toEqual(expected);
+      },
+    );
+
+    test('withdraws at a loss cap the trait bids whose turn it is not', async () => {
+      const market = new FakeMarket();
+      const runner = runnerFor(market, traitTasks, LOSS_LIMITS);
+      await runner.round();
+      await runner.round();
+      market.tradeHistory = [underwaterBuy(NOW)];
+
+      await runner.round();
+
+      expect(market.ownBids).toEqual([]);
+      expect(runner.states().get('a-zombie')).toEqual({ status: 'waiting', reason: 'lossLimit' });
+    });
+
+    test('withdraws them all on cancelAll', async () => {
+      const market = new FakeMarket();
+      const runner = runnerFor(market, traitTasks);
+      await runner.round();
+      await runner.round();
+
+      await runner.cancelAll();
+
+      expect(market.ownBids).toEqual([]);
+      expect([...runner.states().values()]).toEqual(
+        slugs.map(() => ({ status: 'halted', reason: 'cancelledAll' })),
+      );
+    });
+  });
+
   test('counts an offer a wait leaves up against the exposure limit of the other tasks', async () => {
     const gondi = new FakeMarket();
     const openSea = new FakeMarket();
@@ -356,6 +475,21 @@ describe('Runner', () => {
       { status: 'halted', reason: 'cancelledAll' },
       { status: 'halted', reason: 'cancelledAll' },
     ]);
+  });
+
+  test('cancel-all withdraws what it can and names the bids the marketplace will not cancel yet', async () => {
+    const market = new FakeMarket();
+    const runner = runnerFor(market, [task('first'), task('second', { collection: 'azuki' })]);
+    await runner.round();
+    market.ownBids[0].cancellableFrom = new Date(NOW.getTime() + 60_000);
+
+    await expect(runner.cancelAll()).rejects.toThrow(
+      'first: bids 100 cannot be cancelled before 2030-01-01T00:01:00.000Z',
+    );
+
+    expect(market.cancelled).toEqual(['101']);
+    expect(runner.states().get('first')).toMatchObject({ status: 'bidding' });
+    expect(runner.states().get('second')).toEqual({ status: 'halted', reason: 'cancelledAll' });
   });
 
   test('cancel-all withdraws the other tasks when one cannot be read', async () => {
@@ -506,6 +640,63 @@ describe('Runner with loss limits', () => {
     await runner.round();
 
     expect(runner.states().get('punks')).toMatchObject(state);
+  });
+
+  describe('an item bought for its trait, over the collection floor', () => {
+    const zombie = { type: 'Eyes', value: 'Zombie' };
+    const marketHoldingZombie = () => {
+      const market = new FakeMarket();
+      market.tradeHistory = [underwaterBuy(NOW)];
+      market.traitListings = [{ trait: zombie, held: [1n], lowestCompetingAsk: eth('12') }];
+      return market;
+    };
+    const bid = task('punks');
+
+    test.each([
+      ['a trait bid', task('zombie', { kind: 'traitBid', trait: zombie })],
+      ["a listing's traits", listingTaskJson({ tokenId: undefined, traits: [zombie] })],
+    ])('keeps the bids on when %s names it', async (_case, naming) => {
+      const runner = runnerFor(marketHoldingZombie(), [bid, naming], LOSS_LIMITS);
+
+      await runner.round();
+
+      expect(runner.states().get('punks')).toMatchObject({ status: 'bidding' });
+    });
+
+    test("counts against the collection's floor when its trait cannot be read", async () => {
+      const market = marketHoldingZombie();
+      market.traitListing = async () => {
+        throw new Error('API unavailable');
+      };
+      const naming = task('zombie', { kind: 'traitBid', trait: zombie });
+      const runner = runnerFor(market, [bid, naming], LOSS_LIMITS);
+
+      await runner.round();
+
+      expect(runner.states().get('punks')).toEqual({ status: 'waiting', reason: 'lossLimit' });
+    });
+
+    test('is measured from its trait once sold', async () => {
+      const market = marketHoldingZombie();
+      market.historicFloor = eth('10');
+      const bought = underwaterBuy(new Date(NOW.getTime() - 8 * 24 * 60 * 60_000));
+      market.tradeHistory = [{ ...bought, price: eth('12') }];
+      const naming = task('zombie', { kind: 'traitBid', trait: zombie });
+      const runner = runnerFor(market, [bid, naming], LOSS_LIMITS);
+      await runner.round();
+      expect(runner.states().get('punks')).toMatchObject({ status: 'bidding' });
+      market.traitListings = [{ trait: zombie, held: [], lowestCompetingAsk: eth('12') }];
+      market.tradeHistory.push({
+        ...bought,
+        side: 'sell' as const,
+        price: eth('10.5'),
+        timestamp: NOW,
+      });
+
+      await runner.round();
+
+      expect(runner.states().get('punks')).toEqual({ status: 'waiting', reason: 'lossLimit' });
+    });
   });
 
   test("counts a carried item's loss when a dust print sits on the window's start", async () => {
@@ -795,6 +986,20 @@ describe('Runner with an inventory listing', () => {
     ]);
   });
 
+  test('lists an item with one of its traits against that trait, the rest against the collection', async () => {
+    const market = new FakeMarket();
+    market.heldTokenIds = [1n, 2n];
+    const zombie = { type: 'Eyes', value: 'Zombie' };
+    market.traitListings = [{ trait: zombie, held: [2n], lowestCompetingAsk: eth('11') }];
+
+    await runnerFor(market, [{ ...inventory(), traits: [zombie] }]).round();
+
+    expect(market.placedListings.map((listing) => [listing.scope.tokenId, listing.price])).toEqual([
+      [1n, eth('9.99')],
+      [2n, eth('10.99')],
+    ]);
+  });
+
   test('lowers each item from when this run first found it held', async () => {
     const market = new FakeMarket();
     market.heldTokenIds = [1n];
@@ -921,13 +1126,29 @@ describe('Runner with an OpenSea listing', () => {
     await runner.round();
 
     expect(openSea.placedMirrors.map(({ scope, price }) => [scope.tokenId, price])).toEqual([
-      [1n, eth('10.4895')],
-      [2n, eth('10.4895')],
+      [1n, eth('10.49')],
+      [2n, eth('10.49')],
     ]);
     expect(reports).toEqual([
-      { status: 'listed', taskId: 'pudgy-all', tokenId: 1n, price: eth('10.4895') },
-      { status: 'listed', taskId: 'pudgy-all', tokenId: 2n, price: eth('10.4895') },
+      { status: 'listed', taskId: 'pudgy-all', tokenId: 1n, price: eth('10.49') },
+      { status: 'listed', taskId: 'pudgy-all', tokenId: 2n, price: eth('10.49') },
     ]);
+  });
+
+  test.each([
+    ['covers what OpenSea takes over GONDI when it is over the markup', {}, 50n, eth('10.87')],
+    ['keeps to the markup when GONDI takes the royalty too', {}, 850n, eth('10.29')],
+    ['keeps to the markup without coverFees', { coverFees: false }, 50n, eth('10.29')],
+  ])('%s', async (_name, openSeaListing, feeBps, expected) => {
+    const gondi = new FakeMarket();
+    gondi.terms.set('pudgypenguins', { floorPrice: eth('10'), feeBps });
+    const openSea = new FakeMarket();
+    openSea.mirrorFee = 850n;
+    gondi.heldTokenIds = [1n];
+
+    await venueRunnerFor(gondi, openSea, [mirrored(openSeaListing)]).round();
+
+    expect(openSea.placedMirrors.map(({ price }) => price)).toEqual([expected]);
   });
 
   test('keeps the OpenSea listing while the GONDI one stands', async () => {
@@ -943,6 +1164,38 @@ describe('Runner with an OpenSea listing', () => {
     expect(openSea.cancelledMirrors).toEqual([]);
   });
 
+  test('lists on OpenSea alone while GONDI takes no listings of the collection', async () => {
+    const gondi = new FakeMarket();
+    const openSea = new FakeMarket();
+    gondi.heldTokenIds = [1n];
+    gondi.listingBook = { ...gondi.listingBook, tradingEnabled: false };
+    const runner = venueRunnerFor(gondi, openSea, [mirrored()]);
+    await runner.round();
+
+    await runner.round();
+
+    expect(gondi.placedListings).toEqual([]);
+    expect(openSea.placedMirrors.map(({ price }) => price)).toEqual([eth('10.29')]);
+    expect(openSea.cancelledMirrors).toEqual([]);
+    expect(runner.states().get('pudgy-all')).toEqual({
+      status: 'listingInventory',
+      items: [{ tokenId: 1n, state: { status: 'waiting', reason: 'tradingDisabled' } }],
+    });
+  });
+
+  test('keeps the OpenSea listing when GONDI stops taking listings', async () => {
+    const gondi = new FakeMarket();
+    const openSea = new FakeMarket();
+    gondi.heldTokenIds = [1n];
+    const runner = venueRunnerFor(gondi, openSea, [mirrored()]);
+    await runner.round();
+    gondi.listingBook = { ...gondi.listingBook, tradingEnabled: false };
+
+    await runner.round();
+
+    expect([openSea.placedMirrors.length, openSea.cancelledMirrors]).toEqual([1, []]);
+  });
+
   test('follows a cheaper GONDI listing and cancels the older OpenSea one', async () => {
     const gondi = new FakeMarket();
     const openSea = new FakeMarket();
@@ -954,8 +1207,8 @@ describe('Runner with an OpenSea listing', () => {
     await runner.round();
 
     expect(openSea.placedMirrors.map((listing) => listing.price)).toEqual([
-      eth('10.2897'),
-      eth('9.7747'),
+      eth('10.29'),
+      eth('9.775'),
     ]);
     expect(openSea.cancelledMirrors).toEqual(['mirror-100']);
   });
@@ -1273,6 +1526,41 @@ describe('Runner on a crossed book', () => {
     expect(runner.states().get('pudgy-3950')).toEqual({ status: 'waiting', reason: 'crossedBook' });
   });
 
+  test('withdraws a bid a floor-move halt left up once the marketplace takes its cancel', async () => {
+    const market = new FakeMarket();
+    let now = NOW;
+    const runner = new Runner(
+      market,
+      tasksFileOf([task('punks', { haltOnFloorMovePercent: 10 })]),
+      NOW,
+      () => now,
+    );
+    const reports: RoundReport[] = [];
+    runner.on('round', (report) => reports.push(report));
+    await runner.round();
+    market.ownBids.push(bidOf({ id: 'old', placedAt: new Date('2029-12-31T22:00:00Z') }));
+    market.ownBids[0].cancellableFrom = new Date(NOW.getTime() + 60_000);
+    market.market = { ...market.market, floorPrice: eth('12') };
+
+    await runner.round();
+    expect([runner.states().get('punks'), market.cancelled]).toEqual([
+      { status: 'halted', reason: 'floorMoved' },
+      ['old'],
+    ]);
+    expect(reports.at(-1)?.committed).toBe(eth('8.01'));
+
+    market.market = { ...market.market, floorPrice: eth('10') };
+    now = new Date(NOW.getTime() + 60_000);
+    await runner.round();
+
+    expect([runner.states().get('punks'), market.cancelled, market.placed]).toEqual([
+      { status: 'halted', reason: 'floorMoved' },
+      ['old', '100'],
+      [expect.objectContaining({ price: eth('8.01') })],
+    ]);
+    expect(reports.at(-1)?.committed).toBe(0n);
+  });
+
   test('takes the reference floor from the first clean book, not a crossed one', async () => {
     const market = new FakeMarket();
     market.market = { ...market.market, floorPrice: 6n, bestCompetingBid: eth('8') };
@@ -1307,6 +1595,19 @@ describe('Runner with a bid exit', () => {
     return market;
   };
 
+  test('lists an item worth more for its trait, and sells the rest into the offer', async () => {
+    const market = marketHolding([1n, 2n]);
+    const gold = { type: 'Skin', value: 'Gold' };
+    market.traitListings = [{ trait: gold, held: [1n], lowestCompetingAsk: eth('11') }];
+
+    await runnerFor(market, [{ ...exitTask(), traits: [gold] }], LOSS_LIMITS).round();
+
+    expect(market.exitSales.map(({ scope }) => scope.tokenId)).toEqual([2n]);
+    expect(market.placedListings.map(({ scope, price }) => [scope.tokenId, price])).toEqual([
+      [1n, eth('10.99')],
+    ]);
+  });
+
   test('sells a held item into the offer over its cost instead of listing it, once', async () => {
     const market = marketHolding([1n]);
     const runner = runnerFor(market, [exitTask()], LOSS_LIMITS);
@@ -1334,6 +1635,24 @@ describe('Runner with a bid exit', () => {
         reason: 'profit',
       },
     ]);
+  });
+
+  test('lists an item bought back after its sale, once the index has dropped it', async () => {
+    const market = marketHolding([1n]);
+    const runner = runnerFor(market, [exitTask()], LOSS_LIMITS);
+    await runner.round();
+    market.exitBid = null;
+
+    await runner.round();
+    expect(market.placedListings).toEqual([]);
+
+    market.heldTokenIds = [];
+    await runner.round();
+    market.heldTokenIds = [1n];
+    await runner.round();
+
+    expect(market.exitSales).toHaveLength(1);
+    expect(market.placedListings.map((listing) => listing.scope.tokenId)).toEqual([1n]);
   });
 
   test('sells one item a round, and no more than maxPerDay a day', async () => {
@@ -1398,6 +1717,56 @@ describe('Runner with a bid exit', () => {
 
     expect(market.placed.map((placed) => placed.price)).toEqual([eth('9.65')]);
     expect(market.exitSales).toEqual([]);
+  });
+
+  describe('after a sale into a bid', () => {
+    const roundTrip = (bidExit: object = {}) => {
+      let now = NOW;
+      const market = marketHolding([1n]);
+      market.exitBid = { id: '0xoffer', venue: 'gondi', netPrice: eth('9.6') };
+      market.market = { ...market.market, held: 1, bestCompetingBid: eth('8.5') };
+      const bid = task('pudgy-buy', { maxPrice: '10', maxItems: 1 });
+      const runner = new Runner(
+        market,
+        tasksFileOf([bid, exitTask(bidExit)], LOSS_LIMITS),
+        NOW,
+        () => now,
+      );
+      const sellThenRebid = async () => {
+        await runner.round();
+        market.market = { ...market.market, held: 0, bestCompetingBid: eth('9.65') };
+        await runner.round();
+      };
+      const later = (minutes: number) => (now = new Date(NOW.getTime() + minutes * 60_000));
+      return { market, runner, sellThenRebid, later };
+    };
+
+    test('bids under what the sale brought in, not over the buyer’s bid', async () => {
+      const { market, sellThenRebid } = roundTrip();
+
+      await sellThenRebid();
+
+      expect(market.exitSales).toHaveLength(1);
+      expect(market.placed.map((placed) => placed.price)).toEqual([eth('9.59')]);
+    });
+
+    test('outbids again once rebuyCooldownMinutes have passed', async () => {
+      const { market, runner, sellThenRebid, later } = roundTrip({ rebuyCooldownMinutes: 30 });
+      await sellThenRebid();
+
+      later(31);
+      await runner.round();
+
+      expect(market.placed.map((placed) => placed.price)).toEqual([eth('9.59'), eth('9.66')]);
+    });
+
+    test('outbids at once with rebuyCooldownMinutes 0', async () => {
+      const { market, sellThenRebid } = roundTrip({ rebuyCooldownMinutes: 0 });
+
+      await sellThenRebid();
+
+      expect(market.placed.map((placed) => placed.price)).toEqual([eth('9.66')]);
+    });
   });
 
   test.each([
@@ -1505,6 +1874,64 @@ describe('Runner with a bid exit', () => {
 
     expect(market.exitSales).toEqual([]);
     expect(market.placedListings.map((listing) => listing.scope.tokenId)).toEqual([1n]);
+  });
+});
+
+describe('Runner with rebuyAfterSale', () => {
+  const HOUR_MS = 60 * 60_000;
+  /** #1 bought at 9 ETH two hours before `NOW` and sold at 9.8 ETH one hour before it. */
+  const soldAnHourAgo = (market: FakeMarket) => {
+    market.tradeHistory = [
+      {
+        slug: 'pudgypenguins',
+        tokenId: 1n,
+        side: 'buy',
+        price: eth('9'),
+        timestamp: new Date(NOW.getTime() - 2 * HOUR_MS),
+      },
+      {
+        slug: 'pudgypenguins',
+        tokenId: 1n,
+        side: 'sell',
+        price: eth('9.8'),
+        timestamp: new Date(NOW.getTime() - HOUR_MS),
+      },
+    ];
+    market.market = { ...market.market, bestCompetingBid: eth('9.5') };
+  };
+  const runnerFor = (market: FakeMarket, rebuyAfterSale: object | undefined) =>
+    new Runner(
+      market,
+      tasksFileOf(
+        [
+          task('pudgy-buy', { maxPrice: '10' }),
+          listingTaskJson({ id: 'pudgy-all', tokenId: undefined, rebuyAfterSale }),
+        ],
+        LOSS_LIMITS,
+      ),
+      NOW,
+      () => NOW,
+    );
+
+  test.each([
+    ['outbids the best bid without it', undefined, eth('9.51')],
+    ['bids under the sale, net of 5.5% fees and less 2%, during the cooldown', {}, eth('9.07')],
+    ['outbids again once the cooldown has passed', { cooldownMinutes: 30 }, eth('9.51')],
+    ['takes the margin it is given', { marginPercent: 0 }, eth('9.26')],
+  ])('%s', async (_name, rebuyAfterSale, price) => {
+    const market = new FakeMarket();
+    soldAnHourAgo(market);
+    const runner = runnerFor(market, rebuyAfterSale);
+
+    await runner.round();
+
+    expect(market.placed.map((placed) => placed.price)).toEqual([price]);
+  });
+
+  test('needs lossLimits, which reads the sales', () => {
+    expect(() =>
+      tasksFileOf([listingTaskJson({ tokenId: undefined, rebuyAfterSale: {} })]),
+    ).toThrow('rebuyAfterSale needs lossLimits');
   });
 });
 
@@ -1663,6 +2090,145 @@ describe('Runner with a resale bid', () => {
     expect(market.exitSales.map((sale) => sale.scope.tokenId)).toEqual([1n]);
   });
 
+  test('sells what a resale offer bought without the minProfit an earlier buy waits for', async () => {
+    const market = marketAtMaxItems();
+    const buyOf = (tokenId: bigint, timestamp: Date) => ({
+      slug: 'pudgypenguins',
+      tokenId,
+      side: 'buy' as const,
+      price: eth('9.41'),
+      timestamp,
+    });
+    const earlier = buyOf(1n, new Date(NOW.getTime() - 60 * 60_000));
+    market.heldTokenIds = [1n];
+    market.tradeHistory = [earlier];
+    const exit = listingTaskJson({
+      id: 'pudgy-all',
+      tokenId: undefined,
+      bidExit: { minProfit: { percent: 5 } },
+    });
+    const runner = resaleRunner(market, [resaleTask(), exit]);
+    await runner.round();
+    expect(market.placed.map((placed) => placed.price)).toEqual([eth('9.41')]);
+    expect(market.exitSales).toEqual([]);
+    market.ownBids[0].executions = 1;
+    market.ownBids[0].active = false;
+    market.market = { ...market.market, held: 2 };
+    market.heldTokenIds = [1n, 2n];
+    market.tradeHistory = [earlier, buyOf(2n, NOW)];
+
+    await runner.round();
+
+    expect(market.exitSales.map((sale) => sale.scope.tokenId)).toEqual([2n]);
+  });
+
+  /** Locks every live offer, as the marketplace does for its first minutes. */
+  const lockOffers = (market: FakeMarket) => {
+    for (const bid of market.ownBids) bid.cancellableFrom = new Date(NOW.getTime() + 60_000);
+  };
+  const reportsOf = (runner: Runner) => {
+    const reports: RoundReport[] = [];
+    runner.on('round', (report) => reports.push(report));
+    return reports;
+  };
+
+  test.each([
+    [
+      'once the resale price moves',
+      (market: FakeMarket) => {
+        market.exitBid = { id: '0xoffer', venue: 'opensea', netPrice: eth('9.5') };
+      },
+    ],
+    [
+      'once there is no resale price',
+      (market: FakeMarket) => {
+        market.exitBid = null;
+      },
+    ],
+    [
+      'once the task waits on something else',
+      (market: FakeMarket) => {
+        market.market = { ...market.market, bestCompetingBid: eth('11') };
+      },
+    ],
+    [
+      'once the task bids as usual at another price',
+      (market: FakeMarket) => {
+        market.market = { ...market.market, held: 0 };
+      },
+    ],
+  ])('counts a locked offer against resaleLimit %s', async (_name, change) => {
+    const market = marketAtMaxItems();
+    const runner = resaleRunner(market, [resaleTask(), exitTask]);
+    const reports = reportsOf(runner);
+    await runner.round();
+    lockOffers(market);
+    change(market);
+
+    await runner.round();
+
+    expect([market.placed.length, market.cancelled]).toEqual([1, []]);
+    expect(reports[1].tasks[0].resaleCommitment).toBe(eth('9.41'));
+    expect(reports[1].committed).toBe(0n);
+
+    market.ownBids[0].active = false;
+    market.exitBid = null;
+    await runner.round();
+    expect(reports[2].tasks[0].resaleCommitment).toBe(0n);
+  });
+
+  test('counts an offer the task now bids with as usual against exposureLimit', async () => {
+    const market = marketAtMaxItems();
+    const runner = resaleRunner(market, [resaleTask(), exitTask]);
+    const reports = reportsOf(runner);
+    await runner.round();
+    lockOffers(market);
+    market.market = { ...market.market, held: 0, bestCompetingBid: eth('9.4') };
+
+    await runner.round();
+
+    expect(market.placed).toHaveLength(1);
+    expect(reports[1].tasks[0].resaleCommitment).toBe(0n);
+    expect(reports[1].committed).toBe(eth('9.41'));
+  });
+
+  test.each([
+    ['a second collection past resaleLimit', 'azuki'],
+    ['the same collection', 'pudgypenguins'],
+  ])('places no offer on %s while a locked one is up', async (_name, collection) => {
+    const gondi = marketAtMaxItems();
+    const openSea = marketAtMaxItems(0);
+    openSea.exitBid = null;
+    gondi.terms.set('azuki', { floorPrice: eth('10'), feeBps: 550n });
+    const runner = new Runner(
+      new VenueMarket(gondi, { gondi, opensea: openSea }),
+      tasksFileOf(
+        [
+          resaleTask('first'),
+          resaleTask('second', { collection, venue: 'opensea' }),
+          exitTask,
+          ...(collection === 'azuki' ? [{ ...exitTask, id: 'azuki-all', collection }] : []),
+        ],
+        { ...LOSS_LIMITS, resaleLimit: collection === 'azuki' ? '10' : '100' },
+      ),
+      NOW,
+      () => NOW,
+    );
+    openSea.market = { ...openSea.market, actionsEnabled: false };
+    await runner.round();
+    lockOffers(gondi);
+    openSea.market = { ...openSea.market, held: 1, actionsEnabled: true };
+    gondi.exitBid = { id: '0xoffer', venue: 'gondi', netPrice: eth('9.5') };
+
+    await runner.round();
+
+    expect([gondi.placed.length, openSea.placed.length]).toEqual([1, 0]);
+
+    gondi.ownBids[0].active = false;
+    await runner.round();
+    expect([gondi.placed.length, openSea.placed.length]).toEqual([1, 1]);
+  });
+
   test('keeps one offer per collection', async () => {
     const market = marketAtMaxItems();
 
@@ -1742,6 +2308,37 @@ describe('Runner with pricing safeguards', () => {
     expect(market.placed.map((bid) => bid.price)).toEqual([eth('9.8')]);
   });
 
+  const zombieBid = (id: string, overrides: object = {}) =>
+    task(id, {
+      kind: 'traitBid',
+      trait: { type: 'Eyes', value: id },
+      pricing: { mode: 'floor', steps: 1 },
+      maxPrice: '20',
+      reference: { belowPercent: 2 },
+      ...overrides,
+    });
+
+  test("holds a trait bid at the collection's price to the collection's floor history", async () => {
+    const market = new FakeMarket();
+    market.historicFloor = eth('9');
+    const floorHistory = spyOn(market, 'floorHistory');
+    const capped = { maxCollectionFloorPercent: 98 };
+
+    await runnerFor(market, [zombieBid('Zombie', capped), zombieBid('Blue', capped)]).round();
+
+    expect(market.placed.map((bid) => bid.price)).toEqual([eth('8.84'), eth('8.84')]);
+    expect(floorHistory).toHaveBeenCalledTimes(1);
+  });
+
+  test('starts the average of a trait with its own price at the first floor', async () => {
+    const market = new FakeMarket();
+    market.historicFloor = eth('9');
+
+    await runnerFor(market, [zombieBid('Zombie')]).round();
+
+    expect(market.placed.map((bid) => bid.price)).toEqual([eth('9.8')]);
+  });
+
   test('lists an item at no less than it cost once fees are paid', async () => {
     const market = new FakeMarket();
     market.heldTokenIds = [1n, 2n];
@@ -1784,6 +2381,35 @@ describe('Runner with pricing safeguards', () => {
 
     const average = nextReference({ price: eth('10'), at: NOW }, eth('9'), now, 24).price;
     expect(market.placedListings.at(-1)?.price).toBe(belowBy(average, 1));
+  });
+
+  test("holds an item priced from a trait to that trait's own reference", async () => {
+    const market = new FakeMarket();
+    market.historicFloor = eth('10');
+    market.heldTokenIds = [1n, 2n];
+    const zombie = { type: 'Eyes', value: 'Zombie' };
+    const zombieListing = { trait: zombie, held: [2n] };
+    market.traitListings = [{ ...zombieListing, lowestCompetingAsk: eth('14') }];
+    let now = NOW;
+    const inventory = listingTaskJson({
+      tokenId: undefined,
+      traits: [zombie],
+      reference: { maxBelowPercent: 5 },
+    });
+    const runner = new Runner(market, tasksFileOf([inventory]), NOW, () => now);
+    await runner.round();
+    market.traitListings = [{ ...zombieListing, lowestCompetingAsk: eth('11') }];
+    market.placedListings = [];
+    market.ownListings = [];
+    now = new Date(NOW.getTime() + 60 * 60_000);
+
+    await runner.round();
+
+    const average = nextReference({ price: eth('14'), at: NOW }, eth('11'), now, 24).price;
+    expect(market.placedListings.map((listing) => [listing.scope.tokenId, listing.price])).toEqual([
+      [1n, eth('9.99')],
+      [2n, belowBy(average, 5)],
+    ]);
   });
 
   test('sits above a cheapest competing listing on GONDI', async () => {

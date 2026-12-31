@@ -45,7 +45,10 @@ same moment. ETH's USD price stays at the recording's.
 cancelling a listing costs a transaction, so the bot never does it (see Listings below).
 `bun start cancel-all tasks.json` cancels the bids for a run that is no longer alive (it crashed, was
 killed, or the machine slept). It does not stop a run that is still going, which bids again on its
-next round: stop that one with `Ctrl+C`.
+next round: stop that one with `Ctrl+C`. GONDI and OpenSea refuse to cancel a bid in its first
+minutes; either command cancels the rest, fails naming that bid and when it can be cancelled, and is
+run again from then. A task that halts on a fill or a floor move withdraws such a bid itself, on the
+first round after it can.
 
 Set `MARKET_MAKER_RPC_URL` to your own Ethereum RPC endpoint for reliable balance reads. Instead of
 `MARKET_MAKER_PRIVATE_KEY`, `MARKET_MAKER_PRIVATE_KEY_FILE` can name a file holding the key, such as
@@ -65,7 +68,9 @@ example Anvil's `anvil --fork-url <rpc>`) and a GONDI API serving that fork:
 | `GONDI_URL`             | The API the `gondi` SDK signs in to and publishes and cancels orders through.     |
 | `GONDI_API_URL`         | The lending GraphQL endpoint market data is read from (`<api>/lending/graphql`).  |
 
-The `gondi` SDK knows one local chain id, `ANVIL_CHAIN_ID` (`31337` unless set), and reads that
+The bot trades on Ethereum only, so it refuses any other network's chain id, such as HyperEVM's or
+Robinhood Chain's, and a task whose collection is on another network fails with a message that names
+it. The `gondi` SDK knows one local chain id, `ANVIL_CHAIN_ID` (`31337` unless set), and reads that
 chain's GONDI contract addresses from `GONDI_*` variables (see the SDK). WETH, Seaport and its
 conduits keep their mainnet addresses on a mainnet fork.
 
@@ -77,31 +82,33 @@ MARKET_MAKER_PRIVATE_KEY=0x... bun start run tasks.json
 
 ## Tasks file
 
-| Field                            | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `exposureLimit`                  | The most, in ETH, all live bids may commit together; a GONDI and an OpenSea bid on one collection count once (see "OpenSea bids").                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `resaleLimit`                    | The most, in ETH, the `resaleBid` offers may commit together, apart from `exposureLimit` (needed with any `resaleBid`).                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `pollSeconds`                    | How often every task is re-checked (at least 5). Orders are refreshed at least two intervals before they expire, so they never lapse between rounds.                                                                                                                                                                                                                                                                                                                                                                                             |
-| `lossLimits`                     | `{ "dailyUsd", "weeklyUsd", "perCollection", "since" }`: stop bidding once the loss reaches a cap (optional; see "Loss limits" below).                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `wrapEth`                        | `{ "keepEth": "0.05" }`: wrap ETH into WETH when the bids are short of it, keeping that much ETH for gas (optional; see "Wrapping ETH" below).                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `tasks[].enabled`                | `false` keeps the task in the file without running it: it places nothing, and bids it left stay up until they expire or are cancelled (default `true`).                                                                                                                                                                                                                                                                                                                                                                                          |
-| `tasks[].kind`                   | `collectionBid` (a bid any item of the collection can fill), `traitBid` (a bid any item with one trait can fill, see "Trait bids" below) or `listing` (below).                                                                                                                                                                                                                                                                                                                                                                                   |
-| `tasks[].venue`                  | `collectionBid` only: `gondi` (the default) or `opensea` (see "OpenSea bids" below). A `traitBid` is posted on GONDI.                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `tasks[].collection`             | The collection's slug, as in its GONDI or OpenSea URL.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `tasks[].trait`                  | `traitBid` only: `{ "type": "Background", "value": "Blue" }`, the trait as the collection's metadata names it, matched exactly.                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `tasks[].tokenId`                | `listing` only: the item's token id, as a string; leave it out to list every item of the collection the wallet holds.                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `tasks[].pricing`                | `{ "mode": "fixed", "price": "1.5" }`, `{ "mode": "floor", "percent": 90 }`, `{ "mode": "floor", "steps": 1 }` (that many price steps under the floor: 1 is the highest bid still below the cheapest listing), `{ "mode": "outbid", "steps": 1 }` (best competing collection bid plus that many price steps), or `{ "mode": "outbid", "percent": 0.5 }` (that bid plus 0.5%, rounded up onto the price step and at least one step above it); or `{ "mode": "level", "level": 5 }` (the fifth highest competing price, see "OpenSea bids" below). |
-| `tasks[].minPrice` / `maxPrice`  | Hard limits in ETH; the bid never leaves them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `tasks[].quantity`               | How many items the bid may buy (default 1).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `tasks[].expirationMinutes`      | Bid lifetime; refreshed before it ends (default 60, at least 10).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `tasks[].haltOnFloorMovePercent` | Stop the task when the floor moves this much from where it started.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `tasks[].maxFloorPercent`        | Never bid above this share of the floor, and do not bid without a floor (optional).                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `tasks[].maxItems`               | Keep bidding after a fill while the wallet holds fewer than this many items the bid can fill with: of the collection, or with the trait (optional).                                                                                                                                                                                                                                                                                                                                                                                              |
-| `tasks[].maxHeldValue`           | Keep bidding after a fill while the items held, valued at the floor, plus the live bid stay within this many ETH (optional).                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `tasks[].ladder`                 | `{ "offers": 5, "spacing": "0.02" }` keeps that many offers live, the others on the multiples of `spacing` ETH from one spacing below the top one (optional, at most 10; see "Ladders" below).                                                                                                                                                                                                                                                                                                                                                   |
-| `tasks[].resaleBid`              | `{ "marginPercent": 2 }`: while the task would wait on `maxItems`, `maxHeldValue` or `exposureLimit`, keep one offer up that the collection's `bidExit` can resell at once at that margin (optional; see "Resale bids" below).                                                                                                                                                                                                                                                                                                                   |
-| `tasks[].reference`              | `{ "halfLifeHours": 24, "belowPercent": 2 }`: never bid above 2% under the 24-hour moving average of the floor (optional; see "Smoothed prices" below).                                                                                                                                                                                                                                                                                                                                                                                          |
-| `tasks[].behindGondi`            | `{ "percent": 1 }`: when the best competing bid is on GONDI, bid at least 1% and one price step under it (optional; see "Sitting behind GONDI" below).                                                                                                                                                                                                                                                                                                                                                                                           |
+| Field                               | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `exposureLimit`                     | The most, in ETH, all live bids may commit together; a collection's GONDI and OpenSea collection bids and its trait bids count once (see "OpenSea bids" and "Trait bids").                                                                                                                                                                                                                                                                                                                                                                       |
+| `resaleLimit`                       | The most, in ETH, the `resaleBid` offers may commit together, apart from `exposureLimit` (needed with any `resaleBid`).                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `pollSeconds`                       | How often every task is re-checked (at least 5). Orders are refreshed at least two intervals before they expire, so they never lapse between rounds.                                                                                                                                                                                                                                                                                                                                                                                             |
+| `lossLimits`                        | `{ "dailyUsd", "weeklyUsd", "perCollection", "since" }`: stop bidding once the loss reaches a cap (optional; see "Loss limits" below).                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `wrapEth`                           | `{ "keepEth": "0.05" }`: wrap ETH into WETH when the bids are short of it, keeping that much ETH for gas (optional; see "Wrapping ETH" below).                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `tasks[].enabled`                   | `false` keeps the task in the file without running it: it places nothing, and bids it left stay up until they expire or are cancelled (default `true`).                                                                                                                                                                                                                                                                                                                                                                                          |
+| `tasks[].kind`                      | `collectionBid` (a bid any item of the collection can fill), `traitBid` (a bid any item with one trait can fill, see "Trait bids" below) or `listing` (below).                                                                                                                                                                                                                                                                                                                                                                                   |
+| `tasks[].venue`                     | `collectionBid` only: `gondi` (the default) or `opensea` (see "OpenSea bids" below). A `traitBid` is posted on GONDI.                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `tasks[].collection`                | The collection's slug, as in its GONDI or OpenSea URL.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `tasks[].trait`                     | `traitBid` only: `{ "type": "Background", "value": "Blue" }`, the trait as the collection's metadata names it, matched exactly.                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `tasks[].tokenId`                   | `listing` only: the item's token id, as a string; leave it out to list every item of the collection the wallet holds.                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `tasks[].pricing`                   | `{ "mode": "fixed", "price": "1.5" }`, `{ "mode": "floor", "percent": 90 }`, `{ "mode": "floor", "steps": 1 }` (that many price steps under the floor: 1 is the highest bid still below the cheapest listing), `{ "mode": "outbid", "steps": 1 }` (best competing collection bid plus that many price steps), or `{ "mode": "outbid", "percent": 0.5 }` (that bid plus 0.5%, rounded up onto the price step and at least one step above it); or `{ "mode": "level", "level": 5 }` (the fifth highest competing price, see "OpenSea bids" below). |
+| `tasks[].minPrice` / `maxPrice`     | Hard limits in ETH; the bid never leaves them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `tasks[].quantity`                  | How many items the bid may buy (default 1).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `tasks[].expirationMinutes`         | Bid lifetime; refreshed before it ends (default 60, at least 10).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `tasks[].haltOnFloorMovePercent`    | Stop the task when the floor moves this much from where it started.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `tasks[].maxFloorPercent`           | Never bid above this share of the floor, and do not bid without a floor (optional).                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `tasks[].maxItems`                  | Keep bidding after a fill while the wallet holds fewer than this many items the bid can fill with: of the collection, or with the trait (optional).                                                                                                                                                                                                                                                                                                                                                                                              |
+| `tasks[].maxCollectionItems`        | `traitBid` only: bid only while the wallet holds fewer than this many items of the collection, with the trait or not; needs `maxItems` (optional; see "Trait bids" below).                                                                                                                                                                                                                                                                                                                                                                       |
+| `tasks[].maxCollectionFloorPercent` | `traitBid` only: never bid above this share of the collection's floor, and do not bid without one (optional; see "Trait bids" below).                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `tasks[].maxHeldValue`              | Keep bidding after a fill while the items held, valued at the floor, plus the live bid stay within this many ETH (optional).                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `tasks[].ladder`                    | `{ "offers": 5, "spacing": "0.02" }` keeps that many offers live, the others on the multiples of `spacing` ETH from one spacing below the top one; `{ "offers": 6, "gapLevels": 5 }` puts them on consecutive levels of the price grid instead; `wallItems` keeps the lower ones up at `maxItems`, `wallOnly` never places the top one (optional, at most 10; see "Ladders" below).                                                                                                                                                              |
+| `tasks[].resaleBid`                 | `{ "marginPercent": 2 }`: while the task would wait on `maxItems`, `maxHeldValue` or `exposureLimit`, keep one offer up that the collection's `bidExit` can resell at once at that margin (optional; see "Resale bids" below).                                                                                                                                                                                                                                                                                                                   |
+| `tasks[].reference`                 | `{ "halfLifeHours": 24, "belowPercent": 2 }`: never bid above 2% under the 24-hour moving average of the floor (optional; see "Smoothed prices" below).                                                                                                                                                                                                                                                                                                                                                                                          |
+| `tasks[].behindGondi`               | `{ "percent": 1 }`: when the best competing bid is on GONDI, bid at least 1% and one price step under it (optional; see "Sitting behind GONDI" below).                                                                                                                                                                                                                                                                                                                                                                                           |
 
 Without `maxItems`, a task stops for good once its bids have bought `quantity` items; a partly
 filled bid keeps bidding for what it has left. With `maxItems`, a fill does not stop it: the task
@@ -126,7 +133,33 @@ of `spacing` from at least one spacing below it, rounded down onto the marketpla
 none goes under `minPrice`: a top of 2.013 with that ladder bids 2.013, 1.98, 1.96 and 1.94, so the
 wallet never holds the top two prices of the book by itself. Since the lower offers
 stay on the same multiples while the top moves within one spacing, such a move replaces only the top
-offer. Each offer buys what the task still wants (`quantity`, after `maxItems` and `maxHeldValue`).
+offer.
+
+To fill the book on consecutive price levels instead, give `gapLevels` in place of `spacing`:
+
+```json
+"ladder": { "offers": 6, "gapLevels": 5 }
+```
+
+The lower offers then sit one grid level apart (GONDI's bid step: 0.0001 below 0.1, 0.001 from 0.1,
+0.01 from 1), the highest of them on a multiple of `gapLevels` levels at least `gapLevels` levels
+under the top: a top of 0.41 with that ladder bids 0.41, 0.405, 0.404, 0.403, 0.402 and 0.401. The
+lower offers stay put while the top moves within those `gapLevels` levels, so such a move replaces
+only the top offer. Each offer buys what the task still wants (`quantity`, after `maxItems` and `maxHeldValue`).
+
+A ladder normally withdraws with the rest of the task once the wallet holds `maxItems`. With
+`"wallItems": 1` (beside `spacing` or `gapLevels`), it keeps its lower offers up there instead, as a
+wall, and withdraws only the top one, the one sellers fill. The wall buys at most `wallItems` items
+past `maxItems`, then withdraws too. While it is up, and until a sale brings the wallet back to `maxItems`, the task keeps no
+`resaleBid` offer, unless the wall itself cannot be paid for. Several
+lower offers can still fill in one round, before the next one counts what the wallet holds, so the
+wallet can briefly hold more than `maxItems + wallItems`; its WETH, `exposureLimit` and `lossLimits`
+still bound it.
+
+With `"wallOnly": true` as well, the task never places its top offer and keeps only the lower ones,
+below `maxItems` as at it. That leaves the best bid to the same collection's task on another venue,
+such as a GONDI task beside an OpenSea one, while this one shows only the wall. Its balance and
+`exposureLimit` checks then price its highest lower offer.
 
 The offers share the top offer's WETH: the balance, allowance and `exposureLimit` checks count the
 task as its top offer alone. That is what lets a ladder sit in a book on the WETH of one bid, and it
@@ -156,14 +189,16 @@ on its own venue; a task on the other venue keeps it instead, which is why a col
 OpenSea bid tasks both take `resaleBid`. Once it fills, `bidExit` sells the item at once, as it does
 any item worth more than it cost.
 
-The offer counts against the file's `resaleLimit` rather than `exposureLimit`, and the file needs
-a listing with `bidExit` on the collection. A collection keeps one resale offer however many bid
-tasks it has, and none while the wallet holds more than when the offer went up, or more than
-`maxItems` (an item a resale offer bought is not sold yet; a restart keeps only the `maxItems`
-check), once its `bidExit` has tried its `maxPerDay` sales today, while gas is over
-`bidExit`'s `maxGasGwei`, on a crossed book, or at a loss cap the bot could not measure this round
-(a loss cap it measured does not stop it, since the offer only buys what sells again at a profit). The desktop app ignores `bidExit`, so
-it keeps no resale offers either.
+The offer counts against the file's `resaleLimit` rather than `exposureLimit`, and the file needs a
+listing with `bidExit` on the collection. It counts there for as long as it is live, even once the
+price has moved and the marketplace does not take its cancel yet (a restart forgets which offers
+were resale ones, so until then such an offer counts against `exposureLimit`). A collection keeps
+one resale offer however many bid tasks it has, and none while the wallet holds more than when the
+offer went up, or more than `maxItems` (an item a resale offer bought is not sold yet; a restart
+keeps only the `maxItems` check), once its `bidExit` has tried its `maxPerDay` sales today, while
+gas is over `bidExit`'s `maxGasGwei`, on a crossed book, or at a loss cap the bot could not measure
+this round (a loss cap it measured does not stop it, since the offer only buys what sells again at a
+profit). The desktop app ignores `bidExit`, so it keeps no resale offers either.
 
 ### Loss limits
 
@@ -206,6 +241,16 @@ at midnight cannot hide a loss) net of fees, but never more than it paid.
 - **Unrealized:** each item it still holds, valued at today's floor net of the same royalties and
   fee, minus that starting worth. A held item only ever adds loss: one worth more counts as zero,
   since the floor may be the bot's own listing.
+
+A held item with a trait the tasks file names, in a `traitBid` or a listing's `traits`, is valued at
+that trait's floor instead: the cheapest listing of another wallet's item with it, the highest with
+several traits, and never less than the collection's floor. So an item bought for its trait does not
+count as a loss for costing more than the collection's floor. No history of a trait's floor is
+kept, so its worth when a window started assumes the trait moved with the collection since: a fall
+of the trait alone counts only for an item bought in that window, or once the item sells under it.
+While nothing else with the trait is listed, or its floor cannot be read, the item is valued at the
+collection's floor. After a restart, the sale of an item sold before it is measured from the
+collection's floor too. The caps stay a percent of the collection's floor.
 
 So an item bought last week and underwater since adds nothing to today unless the floor falls
 further, and a loss carried from yesterday does not stop today's bids. When the floor at a window's
@@ -290,8 +335,10 @@ A `listing` task sells one ERC-721 item for ETH:
 | `decay`                 | `{ "percent": 5, "everyHours": 6 }` lowers the `pricing` price 5% every 6 hours the bot has been listing the item, down to `minPrice` (optional; see "Lowering the price over time" below).                                                                       |
 | `bidExit`               | Without `tokenId` only: also sell held items into the best collection bid on GONDI or OpenSea, with a transaction (optional; see "Selling into other bids" below).                                                                                                |
 | `openSeaListing`        | Without `tokenId` only: also list held items on OpenSea, above their GONDI price, with no transaction (optional; see "Listing on OpenSea too" below).                                                                                                             |
+| `traits`                | Without `tokenId` only: `[{ "type": "Eyes", "value": "Zombie" }]` lists each held item with one of these traits against the other listings of its trait, not the collection (optional; see "Trait bids" below).                                                   |
 | `loanOffer`             | Without `tokenId` only: also offer a loan against each listed item, so a buyer can buy it now and pay later, with no transaction (optional; see "Loans against listed items" below).                                                                              |
 | `aboveCost`             | `{ "marginPercent": 0 }`: never list an item for less than it cost plus that margin, once royalties and fees are paid; needs `lossLimits` (optional; see "Never selling at a loss" below).                                                                        |
+| `rebuyAfterSale`        | `{ "cooldownMinutes": 360, "marginPercent": 2 }`: after each sale, keep the collection's bids under what it brought in, net of fees, less 2%; needs `lossLimits` (optional; see "Not buying back dearer" below).                                                  |
 | `reference`             | `{ "halfLifeHours": 24, "maxBelowPercent": 1 }`: never list more than 1% under the 24-hour moving average of the cheapest other listing (optional; see "Smoothed prices" below).                                                                                  |
 | `behindGondi`           | `{ "percent": 1 }`: when the cheapest other listing is on GONDI, list at least 1% above it (optional; see "Sitting behind GONDI" below).                                                                                                                          |
 
@@ -356,6 +403,23 @@ fills `lossLimits` reads, so it needs `lossLimits`, and an item bought before `l
 received some other way, lists without that floor. An item the market has fallen below is held
 rather than sold, and keeps counting against `maxItems` and the loss caps at the floor.
 
+### Not buying back dearer
+
+A buyer can take a listing and sell the same item straight back into the collection's bid, which
+the bot's outbid rule keeps just over the market. `rebuyAfterSale` keeps every bid on the
+collection under what each sale brought in, for a while after it:
+
+```json
+"rebuyAfterSale": { "cooldownMinutes": 360, "marginPercent": 2 }
+```
+
+For `cooldownMinutes` (default 360) after each sale of an item the bot bought, by its listing, its
+OpenSea listing or `bidExit`, every bid task on the collection bids at most the sale's price, net of
+the collection's royalties and fees, less `marginPercent` (default 2); a task whose `minPrice`
+leaves no price under that waits on `rebuyCooldown`. So a buyer who sells the item straight back
+leaves the bot that margin. The sales are the fills `lossLimits` reads, so it needs `lossLimits`,
+and a restart keeps the cooldown, unlike `bidExit`'s `rebuyCooldownMinutes`.
+
 ### Smoothed prices
 
 A task's `pricing` follows the market at once: a bid one step under the floor moves up the moment
@@ -371,11 +435,17 @@ moves half way to a new price every `halfLifeHours` (default 24), and holds the 
   at least that far under the floor.
 - On a listing, the cheapest other listing is averaged, and the listing never goes more than
   `maxBelowPercent` (default 1) under the average, so a sudden dip does not pull it down with it.
+  With `traits`, each trait's cheapest other listing gets an average of its own, and an item is held
+  to the highest among the collection's and those of the traits it has.
 
 The average is seeded when the task first runs from the collection's floor over three half-lives,
-read hourly from GONDI's price history, so a restart picks it up where it was. A trait bid, whose
-floor is the trait's, and a price replay, which keeps no history, start it at the first price a
-round reads instead.
+read hourly from GONDI's price history, so a restart picks it up where it was. A trait's average,
+for a trait bid or a listing's `traits`, and a price replay, which have no history, start at the
+first price a round reads instead (for `traits`, once the wallet holds an item with it), so a
+restart during a dip in a trait starts that average at the dip. A trait bid with
+`maxCollectionFloorPercent` averages the collection's floor too, which has a history, and stays
+`belowPercent` under the lower of the two averages, so a restart after a jump does not let it follow
+the jump.
 
 ### Sitting behind GONDI
 
@@ -434,7 +504,13 @@ inventory listing (no `tokenId`) sell into the best collection bid of another wa
 GONDI or on OpenSea, which takes one transaction per item:
 
 ```json
-"bidExit": { "afterHours": 6, "maxLossPercent": 1, "maxPerDay": 2, "maxGasGwei": 30 }
+"bidExit": {
+  "afterHours": 6,
+  "maxLossPercent": 1,
+  "maxPerDay": 2,
+  "maxGasGwei": 30,
+  "rebuyCooldownMinutes": 60
+}
 ```
 
 Each round, before listing, the task reads the best collection bid anyone else makes on GONDI's own
@@ -443,7 +519,7 @@ minus the royalties and fees a sale into it pays (on GONDI, the collection's req
 GONDI's sale fee). From that it takes the gas of the sale at the current price. For each held item
 it sells:
 
-- at once, when that pays at least what the item cost (a profit);
+- at once, when that pays at least what the item cost (a profit), or more with `minProfit` (below);
 - once the item has been held `afterHours` (default 6), when it loses at most `maxLossPercent`
   (default 1) of what the item cost (a stop loss), and only while the collection's bids can buy no
   more: every bid task on the collection is halted (disabled, filled, or stopped by a floor move),
@@ -453,6 +529,13 @@ it sells:
   the item is only listed or sold at a profit. Set `maxLossPercent` to 0 to never
   sell at a loss, such as for a collection the bot holds one item of.
 
+`"minProfit": { "percent": 2, "hours": 72 }` asks for more at first: for the first `hours` an item is
+held (default 72), it sells into a bid only when that pays `percent` (default 2) over what it cost,
+royalties, fees and gas taken out. The stop loss waits for those hours too. After them the rules
+above apply as they are, so an item no buyer took can still leave at its cost. An item a `resaleBid`
+offer bought is left out, as that offer already priced its own margin in; a restart forgets which
+item that was, and holds it to `minProfit` like any other.
+
 It holds instead while one of the wallet's own bids on the collection is at or above the proceeds,
 which would buy the item back for more than it sold for. That counts the bid a task waiting on
 `maxItems` or `maxHeldValue` would place again once the sale makes room, not only the live ones, so
@@ -460,14 +543,23 @@ a stop loss in practice fires only once bidding has stopped (halted, or `lossLim
 into an offer above the bot's own price. It never sells under the listing's
 `minPrice`, more than one item a round, more than `maxPerDay` (default 2) times a UTC day (a failed
 try counts too, so a sale that keeps reverting cannot spend gas all day), while gas costs more than
-`maxGasGwei` (default 30), or while the wallet has a transaction unmined. What an item cost and when
-it was bought come from the fills `lossLimits` reads, so `bidExit` needs `lossLimits`; an item
+`maxGasGwei` (default 30), or while the wallet has a transaction unmined. Nor does it sell an item
+listed at the price of one of the task's `traits`, worth more than a collection bid pays. What an
+item cost and when it was bought come from the fills `lossLimits` reads, so `bidExit` needs `lossLimits`; an item
 bought before its `since` is only listed. Before sending, the bot estimates the sale's gas again and
 sends nothing when the most its gas could cost would leave less than the decision allowed; a sale
 OpenSea builds is also checked to be the one asked for (one item of the collection, for WETH, paid
 to the wallet, asking nothing more than WETH fees). The daily count is kept in memory, so a restart
 starts it again. Each sale, and each one that fails, is logged; an item whose sale fails is listed
 as usual. The desktop app ignores `bidExit`.
+
+A sale into a collection bid usually leaves that bid up for its other items, and the bot's bids
+would otherwise top it the next round, so whoever bought the item could sell it straight back to
+the bot for more than the bot got. For `rebuyCooldownMinutes` (default 60) after a sale, every bid
+task on the collection, on either venue, its resale offer included, bids under
+what the sale brought in once its gas was paid; a task whose `minPrice` leaves no price under that
+waits on `rebuyCooldown`. `0` turns this off. The cooldown is kept in memory, so a restart lifts
+it.
 
 A sale into a GONDI bid moves the item through the operator listings use, so the `approve-nft` of
 "Listings" covers it. A sale into an OpenSea offer moves it through OpenSea's conduit, which the
@@ -487,13 +579,18 @@ on OpenSea as well, for more buyers, at a price above its GONDI listing, so GOND
 place to buy it:
 
 ```json
-"openSeaListing": { "markupPercent": 3, "expirationMinutes": 60 }
+"openSeaListing": { "markupPercent": 3, "coverFees": true, "expirationMinutes": 60 }
 ```
 
 Each round, after listing on GONDI, the task reads the wallet's OpenSea listings of the collection
 and, for each item, lists it at its cheapest live GONDI listing plus `markupPercent` (default 3,
 up to 100), rounded up to 0.0001 ETH. That is what an OpenSea buyer pays; the wallet receives it
-less the collection's required OpenSea fees. It keeps an OpenSea listing at that price, lists again
+less the collection's required OpenSea fees, which include the royalties a collection enforces
+there. Where those take more than the markup leaves, `coverFees` (on by default) raises the price
+until a sale on OpenSea pays the wallet what one on GONDI does, each net of its own fees: an item
+listed for 2 ETH on GONDI, where a sale pays 0.5%, goes up for 2.175 ETH on OpenSea when that takes
+8.5%. A royalty GONDI requires too is paid on both, so it adds nothing. With `"coverFees": false`
+the price is the markup alone, for a collection that sells on OpenSea only. The task keeps an OpenSea listing at that price, lists again
 before it expires (it lasts its own `expirationMinutes`, default 60 and at least 15, as cancelling
 it costs nothing, so it needs no short life), and when the GONDI price
 moves, lists at the new price and cancels the older one. Once the item sold anywhere, left the
@@ -566,6 +663,18 @@ listing, the cheapest; `loose` counts one within 10%. A listing under the floor 
 further as it sits under it, for the floor sweepers it draws: 8% under the floor, `strict` counts
 a buyer up to 10% over it.
 
+A sale only fills the bot's orders on the marketplace it happened on: a GONDI sale its GONDI bids
+and listings, an OpenSea sale its OpenSea bids and `openSeaListing`s, at their marked up price. A
+sale on any other marketplace fills nothing. Each sale pays the fees of its own marketplace, so
+`record-prices` records both; with `OPENSEA_API_KEY` it reads OpenSea's, and without it estimates
+them as 1% plus the royalties GONDI requires, which is low for a collection whose royalties only
+OpenSea enforces. A history recorded before sales had a marketplace has to be recorded again.
+
+`bidExit` and `resaleBid` sell into the recorded best bid, taken as an OpenSea offer. There is only
+one best bid ratio a day, scaled to the floor, so bids that came and went within the day are
+missing, and gas counts as free. Treat the profit as a way to compare two task files over the same
+history, not as a forecast.
+
 ## Trait bids
 
 A `traitBid` bids on the items of a collection with one trait, on GONDI:
@@ -597,9 +706,63 @@ It works as a collection bid does, with three things read for the trait:
   the wallet holds on-chain but the index does not show yet counts as one with the trait: a fill
   stops the task at once, and an unrelated purchase only makes it bid less for that minute.
 
+Trait bids share the collection's WETH with its collection bids and with each other: against
+`exposureLimit`, a collection's GONDI and OpenSea collection bids and its trait bids count as the
+largest of them. They stop on their own counts, though: a trait bid's `maxItems` counts the items
+with its trait, so after the collection bid buys an item without it, the trait bid still bids, and
+several can fill within one round. The wallet's WETH is what stops a second buy, since each bid
+checks its own price against the balance, so fund the wallet for as many items as it may buy.
+
+Many trait bids on one collection would each buy up to their own `maxItems`. `maxCollectionItems`
+bounds them together: once the wallet holds that many items of the collection, with the trait or
+not, the trait bid is withdrawn (`maxItemsHeld`) until one leaves. Bids already live can still all
+fill before the task next looks, so the wallet's WETH remains the hard limit.
+
+`maxFloorPercent` measures the trait's own cheapest listing, which for a common trait can be one
+overpriced item. When the trait sells at the collection's price, set `maxCollectionFloorPercent` too,
+so nobody can draw the bid above what the item sells for by bidding on the trait.
+
+A round advances the trait bids of one collection at once. With trait bids on more than four
+collections, the collections take turns, four a round, so that a long file does not slow the other
+tasks: with twelve, each is looked at every third round. A trait bid is refreshed early enough to
+last until its next turn; give it an `expirationMinutes` of 60 to be safe. A loss cap, a collection
+floor that fell 1% or more since the last turn, or a cooldown that puts the ceiling under a live bid,
+withdraws or reprices it on the next round without waiting for its turn. The floor is read between
+turns by the collection's own `collectionBid`, so put one before its trait bids.
+
+An item bought for its trait is worth that trait's price, not the collection's floor, so an
+inventory listing takes the same traits to sell it at that price:
+
+```json
+{
+  "id": "bayc-sell",
+  "kind": "listing",
+  "collection": "boredapeyachtclub",
+  "pricing": { "mode": "floor", "percent": 99.5 },
+  "minPrice": "5.2",
+  "maxPrice": "12",
+  "traits": [{ "type": "Eyes", "value": "Zombie" }]
+}
+```
+
+Each held item with one of `traits` is priced against the cheapest listing of another wallet's
+item with that trait, in ETH or WETH, rather than the collection's cheapest; with several, against
+the trait whose cheapest is highest. An item without them, and a trait listed under the
+collection's floor, leave the collection's floor. When none of the item's traits has another
+listing, its price is unknown rather than the collection's floor: the listing waits (`noPrice`),
+or asks `maxPrice` with `undercut`, and a live listing stays as it is, since a lower one could not
+be taken back. `minPrice` and `maxPrice` still bound the price, though a `reference` can lift it over
+`maxPrice`. Only the traits of items the wallet holds are read, so a long list costs little until the
+bot buys one. `bidExit` leaves an item priced by a trait alone: a collection bid pays the same for
+any item, so the item waits for a buyer of the trait.
+
+Name traits that sell often and have several listings. An item is priced from the highest of its
+traits' cheapest listings, so one overpriced listing of a rarely listed trait would price it out.
+
 The trait is looked up by name on every round, so a typo fails the task (`unknown trait
 Background: Blu`) while the other tasks run. A trait bid takes one trait; trait offers on OpenSea
-and bids on a single item come later, and a backtest replays collection bids only.
+and bids on a single item come later. A backtest skips trait bids and names them, since a recorded
+sale does not say its item's traits.
 
 ## OpenSea bids
 
@@ -629,11 +792,14 @@ two, since `maxItems` counts what the wallet holds of the collection and a fill 
 stops both on the next round. Both can still fill within one round, before that count, so the pair
 can buy one item more than `maxItems` while committing only one bid's WETH. OpenSea refuses an
 offer the wallet's WETH does not cover. The other bid pricing modes work on OpenSea too, against its
-best offer, with 0.01 WETH as the price step: OpenSea refuses an offer off that grid, so a bid
-price is rounded down onto it.
+best offer.
+
+Bids on both venues sit on one price grid, which steps by the price: 0.0001 WETH below 0.1, 0.001
+from 0.1 and 0.01 from 1. GONDI and OpenSea both refuse a bid off it, so a bid price is rounded down
+onto it, and a price step in `pricing`, `behindGondi` or `resaleBid` is the step at that price.
 
 GONDI bids take `level` too. There the levels come from GONDI's collection bid book, which also
-lists the OpenSea offers GONDI indexes, each at its price on the collection's price step; the bot
+lists the OpenSea offers GONDI indexes, each at its own price; the bot
 reads it 20 bids at a time until it holds that many distinct prices, and at most 500 bids, so a
 level deeper than those hold waits (`noPrice`) rather than bid higher.
 
@@ -686,6 +852,20 @@ reason `crossedBook`, which the round log and the desktop app's strategy states 
 stays crossed needs a look. An ask equal to the
 bid is not crossed, and without a best bid there is nothing to check against. A crossed floor is
 not a floor move either: `haltOnFloorMovePercent` neither halts on it nor measures from it.
+
+## A collection GONDI has disabled
+
+GONDI can disable actions on a collection, for example when its contract refuses the transfers a
+GONDI sale needs. It then takes no collection or trait bids on it, and an item bought elsewhere
+could not be sold on GONDI. So while a collection's actions are disabled, every bid task on it, on
+GONDI and on OpenSea, withdraws its bids and waits with the reason `actionsDisabled`, and it bids
+again once they are enabled. Listing tasks keep running, so the items the wallet already holds stay
+for sale, with their `openSeaListing` copies on OpenSea.
+
+GONDI can also stop taking every order on a collection, listings included, when nobody could fill
+them there. Its bid tasks then wait the same way, and its listing tasks place nothing on GONDI and
+wait with the reason `tradingDisabled`. With `openSeaListing`, an item stays listed on OpenSea
+alone, at the price its GONDI listing would have had plus the usual markup.
 
 ## How it decides
 

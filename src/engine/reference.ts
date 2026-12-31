@@ -1,5 +1,3 @@
-import { basisPoints, BPS } from './basisPoints';
-
 const HOUR_MS = 60 * 60_000;
 /** How finely the smoothing weight is kept: millionths, plenty for a price in wei. */
 const WEIGHT_SCALE = 1_000_000n;
@@ -26,11 +24,3 @@ export const nextReference = (
   );
   return { price: previous.price + ((sample - previous.price) * weight) / WEIGHT_SCALE, at };
 };
-
-/** `price` less `percent` of it. */
-export const belowBy = (price: bigint, percent: number) =>
-  (price * (BPS - basisPoints(percent))) / BPS;
-
-/** `price` plus `percent` of it, rounded up so it never lands under that share. */
-export const aboveBy = (price: bigint, percent: number) =>
-  (price * (BPS + basisPoints(percent)) + BPS - 1n) / BPS;

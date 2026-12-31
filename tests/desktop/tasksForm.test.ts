@@ -58,6 +58,13 @@ const OPENSEA_LEVEL = {
   maxItems: 1,
 };
 
+const PER_COLLECTION = {
+  dailyFloorPercent: 1,
+  weeklyFloorPercent: 3,
+  minDailyEth: '0.01',
+  minWeeklyEth: '0.03',
+};
+
 const fileWith = (fields: Record<string, unknown>) => ({
   version: 1,
   exposureLimit: '0.6',
@@ -95,6 +102,20 @@ describe('formOf and fileOf', () => {
     ],
   ])('carry %s through the form unchanged', (_name, task) => {
     const file = fileWith({ tasks: [task] });
+
+    expect(parsedFrom(formOf(JSON.stringify(file)))).toEqual(parseTasksFile(file));
+  });
+
+  test.each([
+    ['a lone daily loss cap', { dailyUsd: 50 }],
+    ['a lone weekly loss cap', { weeklyUsd: 200 }],
+    ['lone per-collection loss caps', { perCollection: PER_COLLECTION }],
+    [
+      'per-collection loss caps beside a daily one',
+      { dailyUsd: 50, perCollection: PER_COLLECTION },
+    ],
+  ])('carry %s through the form unchanged', (_name, cap) => {
+    const file = fileWith({ lossLimits: { ...cap, since: '2026-11-05T00:00:00Z' } });
 
     expect(parsedFrom(formOf(JSON.stringify(file)))).toEqual(parseTasksFile(file));
   });

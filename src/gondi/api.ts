@@ -17,6 +17,11 @@ export type OrdersFilter = {
   nfts?: { collectionId: number; nftId: number }[];
   makers?: Address[];
   excludeMakers?: Address[];
+  /**
+   * The wallet the orders are reserved for, the zero address for the ones any wallet can fill;
+   * every order when left out, the reserved ones included.
+   */
+  taker?: Address;
   currencies?: Address[];
   /** The marketplaces the orders were made on; every marketplace when left out. */
   marketplaces?: 'NATIVE'[];
@@ -66,12 +71,13 @@ const ORDER_FIELDS = `
   ... on SetBidOrder { collectionId }`;
 
 const ORDERS_QUERY = `query orders($side: OrderSide, $collectionIds: [Int!], $traitIds: [Int!],
-  $nfts: [OrderForNft!], $maker: [Address!], $excludeMaker: [Address!], $currencyAddresses: [Address!],
-  $marketplaces: [MarketPlaceType!], $statuses: [OrderStatusType!], $matchMode: OrderMatchMode!,
-  $orderTypes: [CollectionOrderType!], $sortBy: [OrderSortInput!], $first: Int, $after: String) {
+  $nfts: [OrderForNft!], $maker: [Address!], $excludeMaker: [Address!], $taker: Address,
+  $currencyAddresses: [Address!], $marketplaces: [MarketPlaceType!], $statuses: [OrderStatusType!],
+  $matchMode: OrderMatchMode!, $orderTypes: [CollectionOrderType!], $sortBy: [OrderSortInput!],
+  $first: Int, $after: String) {
   result: listOrdersV2(side: $side, collectionIds: $collectionIds, traitIds: $traitIds, nfts: $nfts,
-    maker: $maker, excludeMaker: $excludeMaker, currencyAddresses: $currencyAddresses,
-    marketplaces: $marketplaces, statuses: $statuses, matchMode: $matchMode, orderTypes: $orderTypes,
+    maker: $maker, excludeMaker: $excludeMaker, taker: $taker,
+    currencyAddresses: $currencyAddresses, marketplaces: $marketplaces, statuses: $statuses, matchMode: $matchMode, orderTypes: $orderTypes,
     sortBy: $sortBy, first: $first, after: $after) {
     edges { node { ${ORDER_FIELDS} } }
     pageInfo { hasNextPage endCursor }
@@ -80,16 +86,12 @@ const ORDERS_QUERY = `query orders($side: OrderSide, $collectionIds: [Int!], $tr
 
 const COLLECTION_MARKET_QUERY = `query collectionMarket($slug: String!, $currencyAddresses: [Address!]) {
   collection: getCollectionBySlug(slug: $slug) {
-    id seaportConduitKey contractData { contractAddress }
+    id actionsEnabled tradingEnabled seaportConduitKey contractData { blockchain contractAddress }
     royalties { beneficiary percentage required }
     statistics {
       minAskPrice(currencyAddresses: $currencyAddresses) { amount }
     }
   }
-}`;
-
-const PRICE_STEP_QUERY = `query priceStep($collectionId: Int!) {
-  steps: getCollectionOfferSteps(collectionId: $collectionId) { wethStep }
 }`;
 
 const NFT_ID_QUERY = `query nftId($slug: String!, $tokenId: BigInt!) {
@@ -104,10 +106,20 @@ const HELD_NFTS_QUERY = `query heldNfts($slug: String!, $owner: Address!, $after
   }
 }`;
 
+const TRAIT_ASK_QUERY = `query traitAsk($slug: String!, $traits: [TraitKeyValueOptionsInput!],
+  $currencyAddresses: [Address!], $first: Int) {
+  nfts: listNfts(slugs: [$slug], traits: $traits,
+    withAsksConfig: { withPrice: true, currencyAddresses: $currencyAddresses },
+    sortBy: [{ field: PRICE, order: ASC, currencyAddresses: $currencyAddresses }], first: $first) {
+    edges { node { tokenId nftPriceSample(currencyAddresses: $currencyAddresses) {
+      value order { marketPlace } } } }
+  }
+}`;
+
 const SALES_QUERY = `query sales($users: [Address!], $fromTimestamp: Int, $after: String) {
   sales: listSales(users: $users, fromTimestamp: $fromTimestamp, after: $after, first: 100,
     sortBy: [{ field: TIMESTAMP, order: ASC }]) {
-    edges { node { price currencyAddress sender receiver timestamp
+    edges { node { price currencyAddress sender receiver marketPlace timestamp
       nft { tokenId collection { slug } } } }
     pageInfo { hasNextPage endCursor }
   }
@@ -118,7 +130,7 @@ const COLLECTION_SALES_QUERY = `query collectionSales($collectionIds: [Int!], $c
   sales: listSales(collections: $collectionIds, currencyAddresses: $currencyAddresses,
     fromTimestamp: $fromTimestamp, toTimestamp: $toTimestamp, after: $after, first: 100,
     sortBy: [{ field: TIMESTAMP, order: ASC }]) {
-    edges { node { price timestamp originatedFromAsk } }
+    edges { node { price timestamp marketPlace originatedFromAsk } }
     pageInfo { hasNextPage endCursor }
   }
 }`;
@@ -177,8 +189,10 @@ const collectionMarketResult = z.object({
   collection: z
     .object({
       id: z.string().transform(Number),
+      actionsEnabled: z.boolean(),
+      tradingEnabled: z.boolean(),
       seaportConduitKey: z.string().transform((value) => value as Hex),
-      contractData: z.object({ contractAddress: address }),
+      contractData: z.object({ blockchain: z.string(), contractAddress: address }),
       royalties: z.array(
         z.object({ beneficiary: address, percentage: z.number(), required: z.boolean() }),
       ),
@@ -197,16 +211,36 @@ const heldNftsResult = z.object({
     }),
   ),
 });
+const traitAskResult = z.object({
+  nfts: z.object({
+    edges: z.array(
+      z.object({
+        node: z.object({
+          tokenId: amount,
+          nftPriceSample: z
+            .object({ value: amount, order: z.object({ marketPlace: z.string() }) })
+            .nullable(),
+        }),
+      }),
+    ),
+  }),
+});
 const sale = z.object({
   price: amount,
   currencyAddress: address,
   sender: address,
   receiver: address,
+  marketPlace: z.string(),
   timestamp: date,
   nft: z.object({ tokenId: amount, collection: z.object({ slug: z.string() }) }),
 });
 const salesResult = z.object({ sales: connection(sale) });
-const collectionSale = z.object({ price: amount, timestamp: date, originatedFromAsk: z.boolean() });
+const collectionSale = z.object({
+  price: amount,
+  timestamp: date,
+  marketPlace: z.string(),
+  originatedFromAsk: z.boolean(),
+});
 const collectionSalesResult = z.object({
   sales: connection(collectionSale.extend({ originatedFromAsk: z.boolean().nullable() })),
 });
@@ -260,7 +294,6 @@ const profileResult = z.object({
   ),
 });
 const saleFeesResult = z.object({ fees: z.array(z.object({ bps: amount })) });
-const priceStepResult = z.object({ steps: z.object({ wethStep: amount }) });
 const TRAIT_VALUES_QUERY = `query traitValues($collectionId: Int!, $keys: [String!],
   $searchTerm: String, $after: String) {
   values: listCollectionTraitValues(collectionIds: [$collectionId], key: $keys,
@@ -303,6 +336,9 @@ const MAX_TRAIT_VALUES = 1_000;
  */
 export type TraitMarket = { traitId: number; floorPrice: bigint | null };
 
+/** The cheapest listing of an item with a trait, and the marketplace it is on (`MarketPlace.<Name>`). */
+export type TraitAsk = { price: bigint; marketPlace: string };
+
 /** An item a wallet holds, as the owners index shows it. */
 export type HeldNft = { tokenId: bigint; traits: Trait[] };
 
@@ -319,6 +355,10 @@ export type CollectionMarket = {
   collectionId: number;
   contractAddress: Address;
   seaportConduitKey: Hex;
+  /** Whether GONDI takes collection and trait bids on the collection. */
+  actionsEnabled: boolean;
+  /** Whether GONDI takes any order on the collection; it refuses its listings and bids otherwise. */
+  tradingEnabled: boolean;
   /** The cheapest active listing in the requested currencies, or `null` when nothing is listed. */
   floorPrice: bigint | null;
   royalties: { beneficiary: Address; percentage: number; required: boolean }[];
@@ -332,7 +372,7 @@ export type PriceApi = Pick<
 
 /**
  * Reads the market from GONDI's public lending API: the order book, a collection's floor,
- * royalties, contract and price step, and an item's GONDI id. Reads need no sign-in, so they
+ * royalties and contract, and an item's GONDI id. Reads need no sign-in, so they
  * never go through the SDK's session; the SDK is used only to sign, publish and cancel. That holds
  * for the reads the SDK also offers (`Gondi.orders`, `Gondi.collectionMarket`) too: the SDK signs
  * the wallet in before any call, and returns the floor as `{ amount, currency }` rather than the
@@ -387,7 +427,8 @@ export class GondiApi {
 
   /**
    * What pricing and placing an order on a collection needs, looked up by slug (the lookup the API
-   * answers fastest). Throws for an unknown slug.
+   * answers fastest). Throws for an unknown slug, and for a collection on another chain than
+   * Ethereum, the one the bot signs for (`contractData.blockchain` names it, such as `robinhood`).
    */
   async collectionMarket({
     slug,
@@ -400,19 +441,20 @@ export class GondiApi {
       await this.query(COLLECTION_MARKET_QUERY, { slug, currencyAddresses: currencies }),
     );
     if (!collection) throw new Error(`invalid collection ${slug}`);
+    const { blockchain, contractAddress } = collection.contractData;
+    if (blockchain !== 'ethereum')
+      throw new Error(
+        `${slug} is on ${blockchain}: the market maker trades collections on Ethereum only`,
+      );
     return {
       collectionId: collection.id,
-      contractAddress: collection.contractData.contractAddress,
+      contractAddress,
       seaportConduitKey: collection.seaportConduitKey,
+      actionsEnabled: collection.actionsEnabled && collection.tradingEnabled,
+      tradingEnabled: collection.tradingEnabled,
       floorPrice: collection.statistics.minAskPrice?.amount ?? null,
       royalties: collection.royalties,
     };
-  }
-
-  /** The price grid WETH bids on the collection must sit on; `0n` when it has none. */
-  async priceStep(collectionId: number): Promise<bigint> {
-    return priceStepResult.parse(await this.query(PRICE_STEP_QUERY, { collectionId })).steps
-      .wethStep;
   }
 
   /**
@@ -491,6 +533,44 @@ export class GondiApi {
       tokenId,
       traits: traits.map(({ key, value }) => ({ type: key, value })),
     }));
+  }
+
+  /**
+   * The cheapest listing, in `currencies`, of an item of the collection with `trait`
+   * other than `excludeTokenIds`, or `null` when none is listed.
+   *
+   * IMPLEMENTATION NOTE: `listOrdersV2(traitIds:)` lists only trait bids, not the asks of the items
+   * with the trait, so this reads the items instead: `listNfts(slugs, traits: [{ key, values }])`
+   * keeps the items with the trait, `withAsksConfig.withPrice` keeps the listed ones, and `sortBy: PRICE ASC` with the same
+   * `currencyAddresses` puts the cheapest first. Its `nftPriceSample(currencyAddresses)` is that
+   * item's cheapest listing: `value` in wei, and `order.marketPlace` as `MarketPlace.<Name>`. The
+   * schema is `listNfts` in the SDK's `src/generated/graphql/lending-schema.graphql`
+   * (https://github.com/gondixyz/gondi-js). The excluded items are dropped here, from a page long
+   * enough to hold them all and one more: with `ownersFilter.excludeOwners` the same query ran past
+   * the API's 5 s limit on every trait tried, against 0.3 s without it (production, 2026-12-22).
+   */
+  async traitAsk({
+    slug,
+    trait,
+    excludeTokenIds,
+    currencies,
+  }: {
+    slug: string;
+    trait: Trait;
+    excludeTokenIds: bigint[];
+    currencies: Address[];
+  }): Promise<TraitAsk | null> {
+    const { nfts } = traitAskResult.parse(
+      await this.query(TRAIT_ASK_QUERY, {
+        slug,
+        traits: [{ key: trait.type, values: [trait.value] }],
+        currencyAddresses: currencies,
+        first: excludeTokenIds.length + 1,
+      }),
+    );
+    const sample = nfts.edges.find(({ node }) => !excludeTokenIds.includes(node.tokenId))?.node
+      .nftPriceSample;
+    return sample ? { price: sample.value, marketPlace: sample.order.marketPlace } : null;
   }
 
   /**
@@ -661,6 +741,7 @@ export class GondiApi {
         nfts: filter.nfts,
         maker: filter.makers,
         excludeMaker: filter.excludeMakers,
+        taker: filter.taker,
         currencyAddresses: filter.currencies,
         marketplaces: filter.marketplaces,
         statuses: filter.statuses ?? ['Active'],

@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 
 import type { MirrorListing } from '../src/engine/market';
-import { decideMirror, type DecideMirrorInput, mirrorPrice } from '../src/engine/mirror';
+import {
+  decideMirror,
+  type DecideMirrorInput,
+  type MirrorFees,
+  mirrorPrice,
+} from '../src/engine/mirror';
+import { openSeaListingStep } from '../src/engine/priceStep';
 import { eth, listingOf } from './fakeMarket';
 
 const NOW = new Date('2030-01-01T00:00:00Z');
@@ -18,21 +24,35 @@ const mirrorOf = (overrides: Partial<MirrorListing> = {}): MirrorListing => ({
 const decide = (overrides: Partial<DecideMirrorInput> = {}) =>
   decideMirror({
     markupPercent: 3,
+    fees: null,
     gondiListings: [listingOf({ price: eth('10') })],
     mirrors: [],
-    priceStep: eth('0.0001'),
+    priceStep: openSeaListingStep,
     refreshMarginMs: 6 * MINUTE,
     now: NOW,
     ...overrides,
   });
 
 describe('mirrorPrice', () => {
+  const fees = (gondiBps: bigint, mirrorBps: bigint): MirrorFees => ({ gondiBps, mirrorBps });
+
   test.each([
-    ['3% over a round price', eth('10'), 3, eth('10.3')],
-    ['rounds up onto the step', eth('2.1234'), 3, eth('2.1872')],
-    ['a fractional markup', eth('1'), 2.5, eth('1.025')],
-  ])('%s', (_name, price, markupPercent, expected) => {
-    expect(mirrorPrice(price, markupPercent, eth('0.0001'))).toBe(expected);
+    ['3% over a round price', eth('10'), 3, null, eth('10.3')],
+    ['rounds up onto four significant digits', eth('2.1234'), 3, null, eth('2.188')],
+    ['rounds up onto four decimals below one', eth('0.51234'), 3, null, eth('0.5278')],
+    ['carries into the next digit', eth('9.71'), 3, null, eth('10.01')],
+    ['a fractional markup', eth('1'), 2.5, null, eth('1.025')],
+    ['the markup while it is over the fees', eth('10'), 3, fees(50n, 100n), eth('10.3')],
+    [
+      'what pays as much as GONDI once higher fees are paid',
+      eth('9.15'),
+      3,
+      fees(0n, 850n),
+      eth('10'),
+    ],
+    ['the markup when GONDI takes the royalty too', eth('10'), 3, fees(550n, 600n), eth('10.3')],
+  ])('%s', (_name, price, markupPercent, saleFees, expected) => {
+    expect(mirrorPrice(price, markupPercent, saleFees, openSeaListingStep)).toBe(expected);
   });
 });
 

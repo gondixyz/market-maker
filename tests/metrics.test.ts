@@ -45,7 +45,7 @@ describe('metricsText', () => {
       `market_maker_task_status{${labels},kind="collectionBid",status="bidding",reason=""} 1`,
     );
     expect(lines).toContain(
-      `market_maker_order_price_eth{${labels},side="bid",token_id="",order_id="100"} 8.01`,
+      `market_maker_order_price_eth{${labels},side="bid",venue="gondi",token_id="",rank="1"} 8.01`,
     );
     expect(lines).toContain(`market_maker_bid_commitment_eth{${labels}} 8.01`);
     expect(lines).toContain(`market_maker_held_items{${labels}} 2`);
@@ -81,7 +81,7 @@ describe('metricsText', () => {
       'market_maker_fill_volume_eth{collection="pudgypenguins",side="buy"} 10.45',
     );
     expect(lines).toContain(
-      'market_maker_fill_price_eth{collection="pudgypenguins",side="buy",token_id="1",filled_at="2030-01-01T00:00:00.000Z"} 10.45',
+      'market_maker_fill_price_eth{collection="pudgypenguins",side="buy",token_id="1",filled_at="2030-01-01T00:00:00.000Z",marketplace="",wallet="",counterparty=""} 10.45',
     );
     expect(lines.some((line) => line.startsWith('market_maker_order_price_eth'))).toBe(false);
   });
@@ -117,16 +117,37 @@ describe('metricsText', () => {
     const lines = linesOf(metricsText(await reportOf([listingTaskJson()])));
 
     expect(lines).toContain(
-      'market_maker_order_price_eth{task="pudgy-3950",collection="pudgypenguins",side="listing",token_id="3950",order_id="100"} 9.99',
+      'market_maker_order_price_eth{task="pudgy-3950",collection="pudgypenguins",side="listing",venue="gondi",token_id="3950",rank="1"} 9.99',
     );
     expect(lines.some((line) => line.startsWith('market_maker_held_items'))).toBe(false);
   });
+
+  test.each([
+    [true, 1],
+    [false, 0],
+  ])(
+    'reports a collection approved %p as %p before the wallet holds an item',
+    async (approved, value) => {
+      const market = new FakeMarket();
+      market.listingBook.approved = approved;
+      const tasks = [bidTask, listingTaskJson({ id: 'pudgy-all', tokenId: undefined })];
+      const runner = new Runner(market, tasksFileOf(tasks), NOW, () => NOW);
+      const reports: RoundReport[] = [];
+      runner.on('round', (report) => reports.push(report));
+      await runner.round();
+      const lines = linesOf(metricsText(reports[0]));
+
+      expect(lines.filter((line) => line.startsWith('market_maker_listing_approved'))).toEqual([
+        `market_maker_listing_approved{task="pudgy-all",collection="pudgypenguins"} ${value}`,
+      ]);
+    },
+  );
 
   test("reports the book beside the wallet's live bid", async () => {
     const lines = linesOf(metricsText(await reportOf([bidTask])));
 
     const labels = 'task="pudgy-bid",collection="pudgypenguins"';
-    const order = `${labels},side="bid",token_id="",order_id="100"`;
+    const order = `${labels},side="bid",venue="gondi",token_id="",rank="1"`;
     expect(lines).toContain(`market_maker_best_competing_bid_eth{${labels}} 8`);
     expect(lines).toContain(`market_maker_order_price_eth{${order}} 8.01`);
     expect(lines).toContain(`market_maker_order_remaining{${order}} 1`);
@@ -137,16 +158,33 @@ describe('metricsText', () => {
     ).toBe(true);
   });
 
-  test('reports each offer of a ladder as its own series', async () => {
+  test('reports each offer of a ladder as its own series, ranked best first', async () => {
     const ladder = { ...bidTask, ladder: { offers: 3, spacing: '0.5' } };
     const lines = linesOf(metricsText(await reportOf([ladder])));
 
-    const order = 'task="pudgy-bid",collection="pudgypenguins",side="bid",token_id=""';
+    const order =
+      'task="pudgy-bid",collection="pudgypenguins",side="bid",venue="gondi",token_id=""';
     expect(lines.filter((line) => line.startsWith('market_maker_order_price_eth'))).toEqual([
-      `market_maker_order_price_eth{${order},order_id="100"} 8.01`,
-      `market_maker_order_price_eth{${order},order_id="101"} 7.5`,
-      `market_maker_order_price_eth{${order},order_id="102"} 7`,
+      `market_maker_order_price_eth{${order},rank="1"} 8.01`,
+      `market_maker_order_price_eth{${order},rank="2"} 7.5`,
+      `market_maker_order_price_eth{${order},rank="3"} 7`,
     ]);
+  });
+
+  test('keeps the series of a repriced order', async () => {
+    const report = await reportOf([{ ...bidTask, ladder: { offers: 3, spacing: '0.5' } }]);
+    const seriesOf = (text: string) =>
+      linesOf(text)
+        .filter((line) => line.startsWith('market_maker_order_'))
+        .map((line) => line.slice(0, line.lastIndexOf(' ')));
+    const [task] = report.tasks;
+    const repriced = task.orders
+      .map((order) => ({ ...order, id: `${order.id}-repriced`, price: order.price + 1n }))
+      .reverse();
+
+    expect(seriesOf(metricsText({ ...report, tasks: [{ ...task, orders: repriced }] }))).toEqual(
+      seriesOf(metricsText(report)),
+    );
   });
 
   test("reports the book beside the wallet's live listing", async () => {
@@ -155,7 +193,7 @@ describe('metricsText', () => {
     const labels = 'task="pudgy-3950",collection="pudgypenguins"';
     expect(lines).toContain(`market_maker_lowest_competing_ask_eth{${labels}} 10`);
     expect(lines).toContain(
-      `market_maker_order_remaining{${labels},side="listing",token_id="3950",order_id="100"} 1`,
+      `market_maker_order_remaining{${labels},side="listing",venue="gondi",token_id="3950",rank="1"} 1`,
     );
   });
 
@@ -222,6 +260,72 @@ describe('metricsText', () => {
     expect(lines).toContain('market_maker_eth_usd 2000');
     expect(lines).toContain('market_maker_realized_pnl_usd{collection="pudgypenguins"} 2900');
     expect(lines).toContain('market_maker_unrealized_pnl_usd{collection="pudgypenguins"} -3100');
+    expect(lines).toContain('market_maker_average_cost_eth{collection="pudgypenguins"} 11');
+    expect(lines).toContain('market_maker_invested_eth{collection="pudgypenguins"} 11');
+  });
+
+  test("reports a sale's entry price and profit, net of fees, and neither without its buy", async () => {
+    const market = new FakeMarket();
+    const minute = (offset: number) => new Date(NOW.getTime() - 60_000 * (60 - offset));
+    market.tradeHistory = [
+      { slug: 'pudgypenguins', tokenId: 1n, side: 'buy', price: eth('8'), timestamp: minute(1) },
+      { slug: 'pudgypenguins', tokenId: 1n, side: 'sell', price: eth('10'), timestamp: minute(2) },
+      { slug: 'pudgypenguins', tokenId: 1n, side: 'buy', price: eth('9'), timestamp: minute(3) },
+      { slug: 'pudgypenguins', tokenId: 1n, side: 'sell', price: eth('8'), timestamp: minute(4) },
+      { slug: 'pudgypenguins', tokenId: 2n, side: 'sell', price: eth('10'), timestamp: minute(5) },
+    ];
+    const runner = new Runner(market, tasksFileOf([bidTask], LOSS_LIMITS), NOW, () => NOW);
+    const reports: RoundReport[] = [];
+    runner.on('round', (report) => reports.push(report));
+    await runner.round();
+    const lines = linesOf(metricsText(reports[0]));
+
+    const soldAt = (time: string) =>
+      `{collection="pudgypenguins",side="sell",token_id="1",filled_at="2029-12-31T${time}:00.000Z",marketplace="",wallet="",counterparty=""}`;
+    const matching = (name: string) => lines.filter((line) => line.startsWith(`${name}{`));
+    expect(matching('market_maker_fill_entry_price_eth')).toEqual([
+      `market_maker_fill_entry_price_eth${soldAt('23:02')} 8`,
+      `market_maker_fill_entry_price_eth${soldAt('23:04')} 9`,
+    ]);
+    expect(matching('market_maker_fill_profit_eth')).toEqual([
+      `market_maker_fill_profit_eth${soldAt('23:02')} 1.45`,
+      `market_maker_fill_profit_eth${soldAt('23:04')} -1.44`,
+    ]);
+  });
+
+  test('tells new counterparties from returning ones across collections and sides', async () => {
+    const market = new FakeMarket();
+    const alice = '0x00000000000000000000000000000000000000Aa';
+    const bob = '0x00000000000000000000000000000000000000bB';
+    const fillAt = (minute: number, slug: string, side: 'buy' | 'sell', counterparty: string) => ({
+      slug,
+      tokenId: BigInt(minute),
+      side,
+      price: eth('1'),
+      timestamp: new Date(NOW.getTime() - 60_000 * (60 - minute)),
+      counterparty: counterparty as `0x${string}`,
+      marketplace: 'gondi',
+    });
+    market.tradeHistory = [
+      fillAt(3, 'milady', 'buy', alice),
+      fillAt(1, 'pudgypenguins', 'buy', alice),
+      fillAt(2, 'pudgypenguins', 'sell', bob),
+      { slug: 'pudgypenguins', tokenId: 9n, side: 'buy', price: eth('1'), timestamp: NOW },
+    ];
+    const runner = new Runner(market, tasksFileOf([bidTask], LOSS_LIMITS), NOW, () => NOW);
+    const reports: RoundReport[] = [];
+    runner.on('round', (report) => reports.push(report));
+    await runner.round();
+    const lines = linesOf(metricsText(reports[0]));
+
+    const counted = (collection: string, side: string, kind: string) =>
+      `market_maker_counterparty_fills{collection="${collection}",side="${side}",marketplace="gondi",counterparty="${kind}"} 1`;
+    expect(lines).toContain(counted('pudgypenguins', 'buy', 'new'));
+    expect(lines).toContain(counted('pudgypenguins', 'sell', 'new'));
+    expect(lines).toContain(counted('milady', 'buy', 'returning'));
+    expect(lines).toContain(
+      `market_maker_fill_price_eth{collection="milady",side="buy",token_id="3",filled_at="2029-12-31T23:03:00.000Z",marketplace="gondi",wallet="${alice.toLowerCase()}",counterparty="returning"} 1`,
+    );
   });
 
   test('leaves the loss out without lossLimits', async () => {
@@ -230,6 +334,25 @@ describe('metricsText', () => {
     expect(text).not.toContain('market_maker_loss');
     expect(text).not.toContain('market_maker_fills');
     expect(text).not.toContain('pnl_usd');
+  });
+
+  test("reports GONDI's best bid and ask per collection, leaving out a failed read", async () => {
+    const market = new FakeMarket();
+    market.topOfBooks = { pudgypenguins: { bestBid: eth('5.1'), bestAsk: null } };
+    const tasks = [
+      bidTask,
+      { ...bidTask, id: 'pudgy-bid-2' },
+      { ...bidTask, id: 'bayc-bid', collection: 'bayc' },
+    ];
+    const runner = new Runner(market, tasksFileOf(tasks), NOW, () => NOW);
+    const reports: RoundReport[] = [];
+    runner.on('round', (report) => reports.push(report));
+    await runner.round();
+
+    const lines = linesOf(metricsText(reports[0]));
+    expect(lines.filter((line) => line.startsWith('market_maker_gondi_'))).toEqual([
+      'market_maker_gondi_best_bid_eth{collection="pudgypenguins"} 5.1',
+    ]);
   });
 
   test('escapes quotes and backslashes in label values', async () => {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
+import { flatPriceStep, wethBidStep } from '../src/engine/priceStep';
 import { ladderPrices, targetBidPrice } from '../src/engine/pricing';
-import { OPENSEA_PRICE_STEP } from '../src/opensea/market';
 import { eth, snapshotOf, taskOf } from './fakeMarket';
 
 describe('targetBidPrice', () => {
@@ -57,9 +57,36 @@ describe('targetBidPrice', () => {
     expect(targetBidPrice(task, snapshotOf())).toBeNull();
   });
 
+  test("outbids by GONDI's step at the bid's price, not a collection-wide step", () => {
+    const task = taskOf({ minPrice: '0.2', maxPrice: '0.5' });
+    const snapshot = snapshotOf({
+      priceStep: wethBidStep,
+      floorPrice: eth('0.3'),
+      bestCompetingBid: eth('0.285'),
+    });
+    expect(targetBidPrice(task, snapshot)).toBe(eth('0.286'));
+  });
+
+  test('outbids a bid just under 1 ETH onto the coarser step above it', () => {
+    const task = taskOf({ minPrice: '0.5', maxPrice: '2' });
+    const snapshot = snapshotOf({ priceStep: wethBidStep, bestCompetingBid: eth('0.999') });
+    expect(targetBidPrice(task, snapshot)).toBe(eth('1'));
+  });
+
+  test("sits one step behind a GONDI bid at that bid's step", () => {
+    const task = taskOf({ minPrice: '0.2', maxPrice: '0.5', behindGondi: { percent: 0.1 } });
+    const snapshot = snapshotOf({
+      priceStep: wethBidStep,
+      floorPrice: eth('0.3'),
+      bestCompetingBid: eth('0.285'),
+      bestCompetingBidOnGondi: true,
+    });
+    expect(targetBidPrice(task, snapshot)).toBe(eth('0.284'));
+  });
+
   test('leaves prices unrounded when the marketplace has no step', () => {
     const task = taskOf({ pricing: { mode: 'fixed', price: '6.123' } });
-    expect(targetBidPrice(task, snapshotOf({ priceStep: 0n }))).toBe(eth('6.123'));
+    expect(targetBidPrice(task, snapshotOf({ priceStep: flatPriceStep(0n) }))).toBe(eth('6.123'));
   });
 
   test('outbids by steps on OpenSea instead of tying the best offer', () => {
@@ -68,7 +95,7 @@ describe('targetBidPrice', () => {
       pricing: { mode: 'outbid', steps: 1 },
       maxItems: 1,
     });
-    const snapshot = snapshotOf({ priceStep: OPENSEA_PRICE_STEP, bestCompetingBid: eth('5.5') });
+    const snapshot = snapshotOf({ priceStep: wethBidStep, bestCompetingBid: eth('5.5') });
     expect(targetBidPrice(task, snapshot)).toBe(eth('5.51'));
   });
 
@@ -81,7 +108,7 @@ describe('targetBidPrice', () => {
       minPrice: '1.5',
       maxPrice: '2.8',
     });
-    const snapshot = snapshotOf({ priceStep: OPENSEA_PRICE_STEP, floorPrice: eth('2.35') });
+    const snapshot = snapshotOf({ priceStep: wethBidStep, floorPrice: eth('2.35') });
     expect(targetBidPrice(task, snapshot)).toBe(eth('2.32'));
   });
 
@@ -95,25 +122,25 @@ describe('targetBidPrice', () => {
     const levels = [eth('8.5'), eth('8.2'), eth('7.9'), eth('7')];
 
     test('bids the price of that level', () => {
-      const snapshot = snapshotOf({ priceStep: OPENSEA_PRICE_STEP, competingBidLevels: levels });
+      const snapshot = snapshotOf({ priceStep: wethBidStep, competingBidLevels: levels });
       expect(targetBidPrice(task, snapshot)).toBe(eth('7.9'));
     });
 
     test('has no price with fewer levels than it names', () => {
       const snapshot = snapshotOf({
-        priceStep: OPENSEA_PRICE_STEP,
+        priceStep: wethBidStep,
         competingBidLevels: levels.slice(0, 2),
       });
       expect(targetBidPrice(task, snapshot)).toBeNull();
     });
 
     test('has no price from a market that does not read the levels', () => {
-      expect(targetBidPrice(task, snapshotOf({ priceStep: OPENSEA_PRICE_STEP }))).toBeNull();
+      expect(targetBidPrice(task, snapshotOf({ priceStep: wethBidStep }))).toBeNull();
     });
 
     test('stays at the minimum when the level sits under it', () => {
       const snapshot = snapshotOf({
-        priceStep: OPENSEA_PRICE_STEP,
+        priceStep: wethBidStep,
         competingBidLevels: [eth('2'), eth('1'), eth('0.5')],
       });
       expect(targetBidPrice(task, snapshot)).toBe(eth('1'));
@@ -138,6 +165,29 @@ describe('targetBidPrice', () => {
 
     test('bids the minimum when nobody else bids', () => {
       expect(targetBidPrice(task, snapshotOf({ bestCompetingBid: null }))).toBe(eth('5'));
+    });
+  });
+
+  describe("with a trait bid's maxCollectionFloorPercent", () => {
+    const task = taskOf({
+      kind: 'traitBid',
+      trait: { type: 'Background', value: 'Blue' },
+      maxPrice: '20',
+      maxFloorPercent: 98,
+      maxCollectionFloorPercent: 98,
+    });
+
+    test("stops at the collection's share when the trait's only listing is overpriced", () => {
+      const snapshot = snapshotOf({
+        floorPrice: eth('15'),
+        collectionFloorPrice: eth('10'),
+        bestCompetingBid: eth('12'),
+      });
+      expect(targetBidPrice(task, snapshot)).toBe(eth('9.8'));
+    });
+
+    test('does not bid without a collection floor', () => {
+      expect(targetBidPrice(task, snapshotOf({ collectionFloorPrice: null }))).toBeNull();
     });
   });
 
@@ -248,5 +298,41 @@ describe('ladderPrices', () => {
   test('rounds the offers onto the price step without repeats', () => {
     const task = ladder(4, '0.004');
     expect(ladderPrices(task, snapshotOf())).toEqual([eth('8.01'), eth('8'), eth('7.99')]);
+  });
+});
+
+describe('ladderPrices on grid levels', () => {
+  const argonauts = (price: string, overrides: object = {}) =>
+    taskOf({
+      ladder: { offers: 6, gapLevels: 5 },
+      pricing: { mode: 'fixed', price },
+      minPrice: '0.2',
+      maxPrice: '1.5',
+      ...overrides,
+    });
+  const grid = snapshotOf({ priceStep: wethBidStep });
+
+  test('puts the lower offers on consecutive levels from the gap below the top', () => {
+    expect(ladderPrices(argonauts('0.41'), grid)).toEqual(
+      ['0.41', '0.405', '0.404', '0.403', '0.402', '0.401'].map(eth),
+    );
+  });
+
+  test('keeps the lower offers where they are while the top moves within the gap', () => {
+    const lower = (price: string) => ladderPrices(argonauts(price), grid).slice(1);
+    expect(lower('0.414')).toEqual(lower('0.41'));
+    expect(lower('0.415')).not.toEqual(lower('0.41'));
+  });
+
+  test('steps across a tier of the grid', () => {
+    expect(ladderPrices(argonauts('1.02'), grid)).toEqual(
+      ['1.02', '0.995', '0.994', '0.993', '0.992', '0.991'].map(eth),
+    );
+  });
+
+  test('drops the offers under minPrice', () => {
+    expect(ladderPrices(argonauts('0.41', { minPrice: '0.403' }), grid)).toEqual(
+      ['0.41', '0.405', '0.404', '0.403'].map(eth),
+    );
   });
 });

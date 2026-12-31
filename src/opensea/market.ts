@@ -12,7 +12,7 @@ import {
 } from 'viem';
 import { mainnet } from 'viem/chains';
 
-import { percentOf } from '../engine/basisPoints';
+import { basisPoints, percentOf } from '../engine/basisPoints';
 import { withGasHeadroom } from '../engine/gas';
 import type {
   BidScope,
@@ -26,11 +26,13 @@ import type {
   MirrorVenue,
   OwnBid,
 } from '../engine/market';
+import { openSeaListingStep, wethBidStep } from '../engine/priceStep';
 import type { GondiApi } from '../gondi/api';
 import { WETH } from '../gondi/market';
 import {
   type OfferFulfillment,
   type OpenSeaApi,
+  OpenSeaApiError,
   type OpenSeaCollection,
   type OpenSeaConsiderationItem,
   type OpenSeaListing,
@@ -57,19 +59,6 @@ const LISTING_DELAY_MS = 120_000;
 const OFF_CHAIN_CANCEL_DELAY_MS = 330_000;
 /** OpenSea's SignedZone: the orders it protects are the ones OpenSea cancels without a transaction. */
 const OPENSEA_SIGNED_ZONE: Address = '0x000056f7000000ece9003ca63978907a00ffd100';
-
-/**
- * OpenSea takes offers only on a 0.01 WETH grid: it refused a 2.3265 WETH offer with "Bids at this
- * price are not allowed. Please place a bid in the nearest allowed increment. 2 decimals allowed".
- * The engine floors a bid onto the step, so an offer never goes above its task's limits.
- */
-export const OPENSEA_PRICE_STEP = 10n ** 16n;
-
-/**
- * The grid the bot prices OpenSea listings on, 0.0001 ETH. OpenSea documents no step for
- * listings; four decimals is the finest its listing form shows, and a mirror rounds up onto it.
- */
-export const OPENSEA_LISTING_PRICE_STEP = 10n ** 14n;
 
 const NATIVE_ITEM = 0;
 const ERC20_ITEM = 1;
@@ -380,6 +369,10 @@ class UnlistedOrders<Order extends { id: string; placedAt: Date }> {
   }
 }
 
+/** What a sale of the collection's items on OpenSea must pay in fees and royalties, in basis points. */
+export const requiredFeeBps = ({ fees }: OpenSeaCollection) =>
+  fees.filter((fee) => fee.required).reduce((total, { fee }) => total + basisPoints(fee), 0n);
+
 /**
  * The engine's bid venue on OpenSea: WETH collection offers posted with the operator's own
  * OpenSea API key, signed by the bot wallet. Competing bids are OpenSea's other collection offers,
@@ -408,9 +401,10 @@ class UnlistedOrders<Order extends { id: string; placedAt: Date }> {
  * offer carries `cancellableFrom`, and `reconcile` leaves it up until then rather than cancel it.
  */
 export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
-  readonly priceStep = OPENSEA_LISTING_PRICE_STEP;
+  readonly priceStep = openSeaListingStep;
   private readonly collections = new Map<string, OpenSeaCollection>();
   private readonly contracts = new Map<string, Address>();
+  private readonly openSeaSlugs = new Map<string, string>();
   /** The offers this run posted that OpenSea may not list yet. */
   private readonly unlistedOffers = new UnlistedOrders<OwnBid>();
   /** The listings this run posted that OpenSea may not list yet. */
@@ -430,10 +424,11 @@ export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
   }
 
   async snapshot(scope: BidScope): Promise<BidSnapshot> {
+    const openSeaSlug = await this.openSeaSlugOf(scope.slug);
     const [market, offers, ownOffers] = await Promise.all([
       this.gondiApi.collectionMarket({ slug: scope.slug, currencies: [zeroAddress, WETH] }),
-      this.openSea.collectionOffers(scope.slug),
-      this.openSea.ownOffers(scope.slug, this.account),
+      this.openSea.collectionOffers(openSeaSlug),
+      this.openSea.ownOffers(openSeaSlug, this.account),
       this.collection(scope.slug),
     ]);
     const [held, balance, allowance] = await Promise.all([
@@ -449,21 +444,25 @@ export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
     const levels = competingBidLevels(offers, this.account);
     const listed = ownOffers.map(toOwnBid);
     return {
+      actionsEnabled: market.actionsEnabled,
       floorPrice: market.floorPrice,
+      collectionFloorPrice: market.floorPrice,
       bestCompetingBid: levels[0] ?? null,
       competingBidLevels: levels,
-      priceStep: OPENSEA_PRICE_STEP,
+      priceStep: wethBidStep,
       ownBids: [...listed, ...this.unlistedOffers.stillUnlisted(scope.slug, listed, this.now())],
       held: Number(held),
+      heldInCollection: Number(held),
       balance,
       allowance,
     };
   }
 
   async placeBid({ scope, price, quantity, expiration }: Parameters<BidVenue['placeBid']>[0]) {
+    const openSeaSlug = await this.openSeaSlugOf(scope.slug);
     const [collection, built, counter] = await Promise.all([
       this.collection(scope.slug),
-      this.openSea.buildOffer({ slug: scope.slug, offerer: this.account, quantity }),
+      this.openSea.buildOffer({ slug: openSeaSlug, offerer: this.account, quantity }),
       this.seaportCounter(),
     ]);
     const total = price * BigInt(quantity);
@@ -490,7 +489,7 @@ export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
       counter,
     };
     const signature = await this.signOrder(parameters);
-    const orderHash = await this.openSea.postOffer(scope.slug, { parameters, signature });
+    const orderHash = await this.openSea.postOffer(openSeaSlug, { parameters, signature });
     const placedAt = new Date(startTime * 1_000);
     const placed: OwnBid = {
       id: orderHash,
@@ -522,7 +521,8 @@ export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
   }
 
   async exitOffer(slug: string) {
-    return bestExitOffer(await this.openSea.collectionOffers(slug), this.account, this.now());
+    const offers = await this.openSea.collectionOffers(await this.openSeaSlugOf(slug));
+    return bestExitOffer(offers, this.account, this.now());
   }
 
   async gasPrice() {
@@ -598,10 +598,15 @@ export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
    */
   async mirrorListings(slug: string) {
     const contract = await this.contractOf(slug);
-    const listed = (await this.openSea.ownListings(slug, this.account))
+    const listed = (await this.openSea.ownListings(await this.openSeaSlugOf(slug), this.account))
       .map((listing) => toMirrorListing(listing, contract))
       .filter((listing) => listing !== null);
     return [...listed, ...this.unlistedMirrors.stillUnlisted(slug, listed, this.now())];
+  }
+
+  /** The collection's required fees, which `placeMirrorListing` pays out of the price. */
+  async mirrorFeeBps(slug: string) {
+    return requiredFeeBps(await this.terms(slug));
   }
 
   /**
@@ -712,6 +717,28 @@ export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
     return contractAddress;
   }
 
+  /**
+   * The slug OpenSea knows the GONDI collection `slug` by, settled once a run: GONDI's own when
+   * OpenSea knows it, since a contract can hold several collections, else the one OpenSea names
+   * for its contract, since OpenSea renames slugs. The first read also keeps the collection's terms.
+   */
+  private async openSeaSlugOf(slug: string) {
+    const cached = this.openSeaSlugs.get(slug);
+    if (cached) return cached;
+    const openSeaSlug = await this.openSea.collection(slug).then(
+      (collection) => {
+        this.collections.set(slug, collection);
+        return slug;
+      },
+      async (error: unknown) => {
+        if (!(error instanceof OpenSeaApiError && error.status === 404)) throw error;
+        return this.openSea.collectionSlug(await this.contractOf(slug));
+      },
+    );
+    this.openSeaSlugs.set(slug, openSeaSlug);
+    return openSeaSlug;
+  }
+
   /** The wallet's Seaport counter, which every order it signs carries. */
   private async seaportCounter() {
     return this.gondi.bcClient.readContract({
@@ -724,9 +751,10 @@ export class OpenSeaMarket implements BidVenue, ExitVenue, MirrorVenue {
 
   /** The collection's OpenSea terms, read once a run: its fees change rarely, and reads are rationed. */
   private async terms(slug: string) {
+    const openSeaSlug = await this.openSeaSlugOf(slug);
     const cached = this.collections.get(slug);
     if (cached) return cached;
-    const collection = await this.openSea.collection(slug);
+    const collection = await this.openSea.collection(openSeaSlug);
     this.collections.set(slug, collection);
     return collection;
   }

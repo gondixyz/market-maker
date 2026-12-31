@@ -304,6 +304,37 @@ describe('lossReport', () => {
     });
   });
 
+  describe('with an item worth more than the collection for its trait', () => {
+    const LAST_WEEK = '2030-01-02T08:00:00Z';
+    const TODAY = '2030-01-09T08:00:00Z';
+    test.each([
+      ['bought today under its trait, no loss', [buy(TODAY, '14')], '15', '10', 0],
+      ['bought today over its trait net of fees', [buy(TODAY, '15')], '15', '10', 1_500],
+      ['a trait under the collection leaves its floor', [buy(TODAY, '10')], '6', '10', 1_000],
+      ['carried, the collection still since', [buy(LAST_WEEK, '15')], '15', '10', 0],
+      ['carried, the collection down a fifth', [buy(LAST_WEEK, '20')], '15', '12.5', 7_125],
+      [
+        'carried and sold today under its trait',
+        [buy(LAST_WEEK, '15'), sell(TODAY, '14')],
+        '15',
+        '10',
+        1_900,
+      ],
+    ])('%s', (_case, fills, traitFloor, startFloor, dailyLossUsd) => {
+      const report = lossReport({
+        ledger: ledgerOf(fills, LIMITS.since),
+        terms: TERMS,
+        ethUsd: 2_000,
+        now: NOW,
+        limits: LIMITS,
+        windowFloors: new Map([['pudgypenguins', { day: eth(startFloor), week: eth(startFloor) }]]),
+        traitFloors: new Map([['pudgypenguins#1', eth(traitFloor)]]),
+      });
+
+      expect(report).toMatchObject({ dailyLossUsd });
+    });
+  });
+
   test("leaves Sunday's sale out of the week that starts at 00:00 UTC on Monday", () => {
     const fills = [buy('2030-01-06T08:00:00Z', '10'), sell('2030-01-06T23:59:59Z', '5')];
     expect(reportOf(fills, { now: new Date('2030-01-07T00:00:00Z') })).toMatchObject({
@@ -318,7 +349,27 @@ describe('pnlOf', () => {
     const ledger = ledgerOf([...fills, buy('2030-01-09T00:00:00Z', '9', 2n)], LIMITS.since);
 
     expect(pnlOf(ledger, TERMS)).toEqual([
-      { slug: 'pudgypenguins', realized: eth('1.5'), unrealized: eth('0.5') },
+      {
+        slug: 'pudgypenguins',
+        realized: eth('1.5'),
+        unrealized: eth('0.5'),
+        averageCost: eth('9'),
+        invested: eth('9'),
+      },
+    ]);
+  });
+
+  test("values a held item at its trait's floor", () => {
+    const ledger = ledgerOf([buy('2030-01-09T00:00:00Z', '14')], LIMITS.since);
+
+    expect(pnlOf(ledger, TERMS, new Map([['pudgypenguins#1', eth('20')]]))).toEqual([
+      {
+        slug: 'pudgypenguins',
+        realized: 0n,
+        unrealized: eth('5'),
+        averageCost: eth('14'),
+        invested: eth('14'),
+      },
     ]);
   });
 
@@ -327,8 +378,35 @@ describe('pnlOf', () => {
     const terms = new Map([['pudgypenguins', { floorPrice: null, feeBps: 500n }]]);
 
     expect(pnlOf(ledger, terms)).toEqual([
-      { slug: 'pudgypenguins', realized: 0n, unrealized: null },
+      {
+        slug: 'pudgypenguins',
+        realized: 0n,
+        unrealized: null,
+        averageCost: eth('9'),
+        invested: eth('9'),
+      },
     ]);
+  });
+});
+
+describe("pnlOf's average cost", () => {
+  test('averages only the items still held', () => {
+    const fills = [
+      buy('2030-01-02T00:00:00Z', '4'),
+      sell('2030-01-03T00:00:00Z', '10'),
+      buy('2030-01-04T00:00:00Z', '8', 2n),
+      buy('2030-01-05T00:00:00Z', '9', 3n),
+    ];
+
+    expect(pnlOf(ledgerOf(fills, LIMITS.since), TERMS)).toMatchObject([
+      { averageCost: eth('8.5'), invested: eth('17') },
+    ]);
+  });
+
+  test('is unknown once every item is sold', () => {
+    const fills = [buy('2030-01-02T00:00:00Z', '8'), sell('2030-01-03T00:00:00Z', '10')];
+
+    expect(pnlOf(ledgerOf(fills, LIMITS.since), TERMS)).toMatchObject([{ averageCost: null }]);
   });
 });
 

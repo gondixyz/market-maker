@@ -29,6 +29,35 @@ describe('reconcile', () => {
     });
   });
 
+  test.each([
+    ['holds the bid under a recent exit sale', eth('7.555'), eth('7.55')],
+    ['bids as usual under a ceiling above its target', eth('8.5'), eth('8.01')],
+  ])('%s', (_name, rebuyCeiling, price) => {
+    expect(decide({ rebuyCeiling })).toMatchObject({ type: 'bid', place: [{ price }] });
+  });
+
+  test('waits on rebuyCooldown when the exit ceiling is under minPrice', () => {
+    const bid = bidOf();
+    expect(decide({ rebuyCeiling: eth('4'), snapshot: snapshotOf({ ownBids: [bid] }) })).toEqual({
+      type: 'wait',
+      reason: 'rebuyCooldown',
+      cancel: [bid],
+    });
+  });
+
+  test.each([
+    ['bids while the collection has room', 2, { type: 'bid' }],
+    ['waits once the collection is full', 3, { type: 'wait', reason: 'maxItemsHeld' }],
+  ])('a trait bid with maxCollectionItems %s', (_name, heldInCollection, decision) => {
+    const task = taskOf({
+      kind: 'traitBid',
+      trait: { type: 'Eyes', value: 'Zombie' },
+      maxItems: 1,
+      maxCollectionItems: 3,
+    });
+    expect(decide({ task, snapshot: snapshotOf({ heldInCollection }) })).toMatchObject(decision);
+  });
+
   test('keeps a bid already at the target and far from expiry', () => {
     const bid = bidOf();
     expect(decide({ snapshot: snapshotOf({ ownBids: [bid] }) })).toEqual({
@@ -280,6 +309,30 @@ describe('reconcile at a loss cap', () => {
   });
 });
 
+describe('reconcile on a collection with actions disabled', () => {
+  test.each([
+    ['its bid', taskOf(), 0],
+    [
+      'its wall at maxItems',
+      taskOf({ maxItems: 2, ladder: { offers: 2, spacing: '0.5', wallItems: 1 } }),
+      2,
+    ],
+    ['its resale offer at maxItems', taskOf({ maxItems: 2 }), 2],
+  ])('withdraws %s and places nothing', (_name, task, held) => {
+    const bid = bidOf();
+    const snapshot = snapshotOf({ actionsEnabled: false, held, ownBids: [bid] });
+    expect(decide({ task, snapshot, resalePrice: eth('7') })).toEqual({
+      type: 'wait',
+      reason: 'actionsDisabled',
+      cancel: [bid],
+    });
+  });
+
+  test('bids as usual once they are enabled again', () => {
+    expect(decide({ snapshot: snapshotOf({ actionsEnabled: true }) }).type).toBe('bid');
+  });
+});
+
 describe('reconcile on a crossed book', () => {
   test('withdraws its bid while the floor is under the best competing bid', () => {
     const bid = bidOf();
@@ -364,6 +417,28 @@ describe('reconcile with a bid the marketplace will not cancel yet', () => {
     expect(
       decide({ snapshot, lossLimitReached: true, now: new Date(NOW.getTime() + 60_000) }),
     ).toEqual({ type: 'wait', reason: 'lossLimit', cancel: [recent] });
+  });
+
+  test.each([
+    [
+      'filled',
+      {
+        snapshot: snapshotOf({
+          ownBids: [bidOf({ id: 'filled', active: false, executions: 1 }), recent],
+        }),
+      },
+    ],
+    [
+      'floorMoved',
+      {
+        task: taskOf({ haltOnFloorMovePercent: 10 }),
+        snapshot: snapshotOf({ floorPrice: eth('12'), ownBids: [recent] }),
+      },
+    ],
+  ] as const)('halts on %s without cancelling it', (reason, overrides) => {
+    const old = bidOf({ id: 'old', placedAt: new Date('2029-12-31T22:00:00Z') });
+    const snapshot = { ...overrides.snapshot, ownBids: [...overrides.snapshot.ownBids, old] };
+    expect(decide({ ...overrides, snapshot })).toEqual({ type: 'halt', reason, cancel: [old] });
   });
 
   test('replaces it as usual once it can be cancelled', () => {
@@ -482,6 +557,83 @@ describe('reconcile a ladder of offers', () => {
   });
 });
 
+describe('reconcile a ladder wall at maxItems', () => {
+  const task = taskOf({ maxItems: 2, ladder: { offers: 3, spacing: '0.5', wallItems: 1 } });
+  const top = bidOf({ id: 'top', price: eth('8.01') });
+  const middle = bidOf({ id: 'middle', price: eth('7.5') });
+  const bottom = bidOf({ id: 'bottom', price: eth('7') });
+
+  test('keeps the lower offers up and withdraws the top one', () => {
+    const snapshot = snapshotOf({ held: 2, ownBids: [top, middle, bottom] });
+    expect(decide({ task, snapshot })).toEqual({
+      type: 'bid',
+      keep: [middle, bottom],
+      place: [],
+      cancel: [top],
+    });
+  });
+
+  test('withdraws every offer once the wallet holds wallItems past maxItems', () => {
+    const snapshot = snapshotOf({ held: 3, ownBids: [middle, bottom] });
+    expect(decide({ task, snapshot })).toEqual({
+      type: 'wait',
+      reason: 'maxItemsHeld',
+      cancel: [middle, bottom],
+    });
+  });
+
+  test('buys only what is left of wallItems', () => {
+    const wide = taskOf({
+      quantity: 3,
+      maxItems: 2,
+      ladder: { offers: 3, spacing: '0.5', wallItems: 2 },
+    });
+    expect(decide({ task: wide, snapshot: snapshotOf({ held: 3 }) })).toMatchObject({
+      type: 'bid',
+      place: [
+        { price: eth('7.5'), quantity: 1 },
+        { price: eth('7'), quantity: 1 },
+      ],
+    });
+  });
+
+  test('waits on maxItems when the balance cannot pay its highest offer', () => {
+    const snapshot = snapshotOf({ held: 2, balance: eth('7') });
+    expect(decide({ task, snapshot })).toMatchObject({
+      type: 'wait',
+      reason: 'maxItemsHeld',
+    });
+    expect(decide({ task, snapshot: snapshotOf({ held: 2, balance: eth('7.5') }) }).type).toBe(
+      'bid',
+    );
+  });
+
+  test('falls back to the resale offer when the wall cannot be paid for', () => {
+    const snapshot = snapshotOf({ held: 2, balance: eth('7.2') });
+    expect(decide({ task, snapshot, resalePrice: eth('7.1') })).toMatchObject({
+      type: 'resale',
+      reason: 'maxItemsHeld',
+      place: [{ price: eth('7.1'), quantity: 1 }],
+    });
+  });
+
+  test('still stops at a loss cap', () => {
+    const snapshot = snapshotOf({ held: 2 });
+    expect(decide({ task, snapshot, lossLimitReached: true })).toMatchObject({
+      type: 'wait',
+      reason: 'lossLimit',
+    });
+  });
+
+  test('waits on maxItems as before without a wall', () => {
+    const plain = taskOf({ maxItems: 2, ladder: { offers: 3, spacing: '0.5' } });
+    expect(decide({ task: plain, snapshot: snapshotOf({ held: 2 }) })).toMatchObject({
+      type: 'wait',
+      reason: 'maxItemsHeld',
+    });
+  });
+});
+
 describe('reconcile with a resale price', () => {
   const task = taskOf({ maxItems: 2 });
   const full = snapshotOf({ held: 2 });
@@ -549,5 +701,55 @@ describe('reconcile with a resale price', () => {
       place: [{ price: eth('7'), quantity: 1 }],
       cancel: [bid],
     });
+  });
+});
+
+describe('reconcile a wallOnly ladder', () => {
+  const task = taskOf({
+    maxItems: 2,
+    ladder: { offers: 3, spacing: '0.5', wallItems: 1, wallOnly: true },
+  });
+
+  test('places only the lower offers below maxItems', () => {
+    expect(decide({ task })).toEqual({
+      type: 'bid',
+      keep: [],
+      place: [
+        { price: eth('7.5'), quantity: 1 },
+        { price: eth('7'), quantity: 1 },
+      ],
+      cancel: [],
+    });
+  });
+
+  test('withdraws an offer left at the top price', () => {
+    const top = bidOf({ id: 'top', price: eth('8.01') });
+    expect(decide({ task, snapshot: snapshotOf({ ownBids: [top] }) })).toMatchObject({
+      type: 'bid',
+      cancel: [top],
+    });
+  });
+
+  test('checks the balance against its highest offer', () => {
+    expect(decide({ task, snapshot: snapshotOf({ balance: eth('7.5') }) }).type).toBe('bid');
+    expect(decide({ task, snapshot: snapshotOf({ balance: eth('7.4') }) })).toMatchObject({
+      type: 'wait',
+      reason: 'insufficientBalance',
+    });
+  });
+
+  test('keeps the same offers up as a wall at maxItems', () => {
+    expect(decide({ task, snapshot: snapshotOf({ held: 2 }) })).toMatchObject({
+      type: 'bid',
+      place: [
+        { price: eth('7.5'), quantity: 1 },
+        { price: eth('7'), quantity: 1 },
+      ],
+    });
+  });
+
+  test('waits on a price when the ladder has no lower offer', () => {
+    const single = taskOf({ ladder: { offers: 1, spacing: '0.5', wallOnly: true } });
+    expect(decide({ task: single })).toMatchObject({ type: 'wait', reason: 'noPrice' });
   });
 });

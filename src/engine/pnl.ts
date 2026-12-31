@@ -12,10 +12,13 @@ export type Position = { slug: string; tokenId: bigint; cost: bigint; boughtAt: 
 /** A sale of an item the wallet bought since `since`, beside what it paid for it and when. */
 export type ClosedSale = {
   slug: string;
+  tokenId: bigint;
   price: bigint;
   cost: bigint;
   boughtAt: Date;
   timestamp: Date;
+  /** The sale's own fees, as its `Fill` has them; the collection's when unset. */
+  feeBps?: bigint;
 };
 
 /** The wallet's trades since `since`: what it still holds and what it sold, each with its cost. */
@@ -60,7 +63,37 @@ export const dayStart = (now: Date) =>
 export const weekStart = (now: Date) =>
   new Date(dayStart(now).getTime() - ((now.getUTCDay() + 6) % 7) * DAY_MS);
 
-const itemKey = (fill: Pick<Fill, 'slug' | 'tokenId'>) => `${fill.slug}#${fill.tokenId}`;
+type ItemId = Pick<Fill, 'slug' | 'tokenId'>;
+
+export const itemKey = ({ slug, tokenId }: ItemId) => `${slug}#${tokenId}`;
+
+/**
+ * The floor of the items priced by a trait, by `itemKey`: the cheapest listing of an item with that
+ * trait. An item without an entry is worth its collection's floor.
+ */
+export type TraitFloors = Map<string, bigint>;
+
+/** The item's floor: its trait's in `traitFloors`, or the collection's when that is higher. */
+const itemFloor = (item: ItemId, floorPrice: bigint, traitFloors: TraitFloors) => {
+  const traitFloor = traitFloors.get(itemKey(item)) ?? floorPrice;
+  return traitFloor > floorPrice ? traitFloor : floorPrice;
+};
+
+/**
+ * The item's floor when a window started, from the collection's then (`startFloor`) and now. No
+ * market keeps a trait's floor history, so a trait's floor counts as having moved with the
+ * collection's since: valuing the item at `startFloor` itself would turn the trait's premium into
+ * a gain made in the window.
+ */
+const itemStartFloor = (
+  item: ItemId,
+  startFloor: bigint | null | undefined,
+  floorPrice: bigint | null,
+  traitFloors: TraitFloors,
+) =>
+  startFloor && floorPrice
+    ? (startFloor * itemFloor(item, floorPrice, traitFloors)) / floorPrice
+    : startFloor;
 
 /**
  * Matches each sale since `since` with the latest buy of the same item before it. A fill before
@@ -88,10 +121,12 @@ export const ledgerOf = (fills: Fill[], since: Date): Ledger => {
     if (!position) continue;
     sales.push({
       slug: fill.slug,
+      tokenId: fill.tokenId,
       price: fill.price,
       cost: position.cost,
       boughtAt: position.boughtAt,
       timestamp: fill.timestamp,
+      ...(fill.feeBps !== undefined && { feeBps: fill.feeBps }),
     });
     open.delete(key);
   }
@@ -126,10 +161,14 @@ export const carriedCollections = (ledger: Ledger, now: Date) => {
 export const tradedCollections = (ledger: Ledger) => slugsOf(ledger.positions, ledger.sales);
 
 /** What a sale at `price` pays the seller: the price net of royalties and fees. */
-const netOf = (price: bigint, feeBps: bigint) => price - (price * feeBps) / BPS;
+export const netOf = (price: bigint, feeBps: bigint) => price - (price * feeBps) / BPS;
+
+/** What a sale paid the wallet: its price net of its own fees, or of the collection's `feeBps`. */
+export const saleProceeds = (sale: ClosedSale, feeBps: bigint) =>
+  netOf(sale.price, sale.feeBps ?? feeBps);
 
 /** What a sale made: its price net of fees over what the item cost. */
-const saleProfit = (sale: ClosedSale, feeBps: bigint) => netOf(sale.price, feeBps) - sale.cost;
+const saleProfit = (sale: ClosedSale, feeBps: bigint) => saleProceeds(sale, feeBps) - sale.cost;
 
 /** A held item's profit if it sold at `floorPrice` today, net of fees like a sale. */
 const heldProfit = (position: Position, floorPrice: bigint, feeBps: bigint) =>
@@ -169,14 +208,15 @@ const lossUsd = (lossWei: bigint, ethUsd: number) =>
 type Valued = { slug: string; profit: PerWindow<bigint> };
 
 /**
- * What every item still held lost in each window at the floor today, never a gain, since the floor
+ * What every item still held lost in each window at its `itemFloor` today, never a gain, since it
  * can be the wallet's own listing, and what each sale in a window made in it, both against the
- * item's `startValue` with `windowFloors`, or why one of them cannot be valued.
+ * item's `startValue` with its `itemStartFloor`, or why one of them cannot be valued.
  */
 const valuation = (
   ledger: Ledger,
   terms: Map<string, SaleTerms>,
   windowFloors: Map<string, PerWindow<bigint | null>>,
+  traitFloors: TraitFloors,
   now: Date,
 ): { reason: string } | { valued: Valued[] } => {
   const starts = windowStarts(now);
@@ -191,10 +231,15 @@ const valuation = (
       const start = startValue(
         position,
         starts[window],
-        windowFloors.get(position.slug)?.[window],
+        itemStartFloor(
+          position,
+          windowFloors.get(position.slug)?.[window],
+          floorPrice,
+          traitFloors,
+        ),
         feeBps,
       );
-      const profit = netOf(floorPrice, feeBps) - start;
+      const profit = netOf(itemFloor(position, floorPrice, traitFloors), feeBps) - start;
       return profit < 0n ? profit : 0n;
     };
     valued.push({ slug: position.slug, profit: { day: heldIn('day'), week: heldIn('week') } });
@@ -205,8 +250,18 @@ const valuation = (
     const soldIn = (window: Window) =>
       sale.timestamp < starts[window]
         ? 0n
-        : netOf(sale.price, saleTerms.feeBps) -
-          startValue(sale, starts[window], windowFloors.get(sale.slug)?.[window], saleTerms.feeBps);
+        : saleProceeds(sale, saleTerms.feeBps) -
+          startValue(
+            sale,
+            starts[window],
+            itemStartFloor(
+              sale,
+              windowFloors.get(sale.slug)?.[window],
+              saleTerms.floorPrice,
+              traitFloors,
+            ),
+            saleTerms.feeBps,
+          );
     valued.push({ slug: sale.slug, profit: { day: soldIn('day'), week: soldIn('week') } });
   }
   return { valued };
@@ -276,8 +331,10 @@ const collectionLosses = (
  * worth when the window started (`startValue`, from `windowFloors`, each collection's floor at
  * the start of the day and of the week). An item bought earlier and still underwater counts only
  * its further fall, so a loss carried from yesterday does not stop today's bids; without its
- * window floor it counts against its cost, the whole loss. Unmeasured when a held item has no
- * floor or a sale's collection no terms: the caller treats that as every cap being reached.
+ * window floor it counts against its cost, the whole loss. An item in `traitFloors` is worth its
+ * trait's floor instead of the collection's; the caps stay on the collection's. Unmeasured when a
+ * held item has no floor or a sale's collection no terms: the caller treats that as every cap being
+ * reached.
  */
 export const lossReport = ({
   ledger,
@@ -286,6 +343,7 @@ export const lossReport = ({
   now,
   limits,
   windowFloors = new Map(),
+  traitFloors = new Map(),
 }: {
   ledger: Ledger;
   terms: Map<string, SaleTerms>;
@@ -293,8 +351,9 @@ export const lossReport = ({
   now: Date;
   limits: LossLimits;
   windowFloors?: Map<string, PerWindow<bigint | null>>;
+  traitFloors?: TraitFloors;
 }): LossReport => {
-  const result = valuation(ledger, terms, windowFloors, now);
+  const result = valuation(ledger, terms, windowFloors, traitFloors, now);
   if ('reason' in result) return { status: 'unmeasured', reason: result.reason };
   const dailyLossUsd = lossUsd(lossIn(result.valued, 'day'), ethUsd);
   const weeklyLossUsd = lossUsd(lossIn(result.valued, 'week'), ethUsd);
@@ -311,34 +370,69 @@ export const lossReport = ({
 
 /**
  * One collection's profit since `since`, in wei: `realized` is what its sales made net of fees
- * over what they cost, `unrealized` what its held items would make at the floor today, net of fees
- * and not clipped at zero, or `null` while items are held with no floor.
+ * over what they cost, `unrealized` what its held items would make at their floor today, net of fees
+ * and not clipped at zero, or `null` while items are held with no floor. `averageCost` is what each
+ * of those held items cost on average, or `null` with none; `invested` is what they cost in all.
  */
-export type CollectionPnl = { slug: string; realized: bigint; unrealized: bigint | null };
+export type CollectionPnl = {
+  slug: string;
+  realized: bigint;
+  unrealized: bigint | null;
+  averageCost: bigint | null;
+  invested: bigint;
+};
 
-/** The wallet's profit since `since`, one entry per collection it traded, with ETH's USD price. */
-export type PnlReport = { ethUsd: number; collections: CollectionPnl[] };
+/** A sale beside what it made, in wei: its price net of royalties and fees over its cost. */
+export type SaleWithProfit = ClosedSale & { profit: bigint };
+
+/**
+ * The wallet's profit since `since`, one entry per collection it traded and one per sale, with
+ * ETH's USD price.
+ */
+export type PnlReport = {
+  ethUsd: number;
+  collections: CollectionPnl[];
+  sales: SaleWithProfit[];
+};
+
+/** Each sale of the ledger with its profit; one whose collection has no terms is left out. */
+export const salesWithProfit = (ledger: Ledger, terms: Map<string, SaleTerms>): SaleWithProfit[] =>
+  ledger.sales.flatMap((sale) => {
+    const saleTerms = terms.get(sale.slug);
+    return saleTerms ? [{ ...sale, profit: saleProfit(sale, saleTerms.feeBps) }] : [];
+  });
 
 /**
  * The profit of every collection the ledger traded whose terms are in `terms`; one without them
  * is left out. Unlike the loss it counts every sale since `since` and a held item's paper gain
- * too: it says how the bot is doing, not when it must stop.
+ * too: it says how the bot is doing, not when it must stop. An item in `traitFloors` is worth its
+ * trait's floor, as in the loss.
  */
-export const pnlOf = (ledger: Ledger, terms: Map<string, SaleTerms>): CollectionPnl[] =>
-  tradedCollections(ledger).flatMap((slug) => {
+export const pnlOf = (
+  ledger: Ledger,
+  terms: Map<string, SaleTerms>,
+  traitFloors: TraitFloors = new Map(),
+): CollectionPnl[] => {
+  const sales = salesWithProfit(ledger, terms);
+  return tradedCollections(ledger).flatMap((slug) => {
     const collectionTerms = terms.get(slug);
     if (!collectionTerms) return [];
     const { floorPrice, feeBps } = collectionTerms;
-    const realized = ledger.sales
+    const realized = sales
       .filter((sale) => sale.slug === slug)
-      .reduce((total, sale) => total + saleProfit(sale, feeBps), 0n);
+      .reduce((total, sale) => total + sale.profit, 0n);
     const positions = ledger.positions.filter((position) => position.slug === slug);
     const unrealized =
       positions.length > 0 && floorPrice === null
         ? null
         : positions.reduce(
-            (total, position) => total + heldProfit(position, floorPrice ?? 0n, feeBps),
+            (total, position) =>
+              total +
+              heldProfit(position, itemFloor(position, floorPrice ?? 0n, traitFloors), feeBps),
             0n,
           );
-    return [{ slug, realized, unrealized }];
+    const cost = positions.reduce((total, position) => total + position.cost, 0n);
+    const averageCost = positions.length > 0 ? cost / BigInt(positions.length) : null;
+    return [{ slug, realized, unrealized, averageCost, invested: cost }];
   });
+};

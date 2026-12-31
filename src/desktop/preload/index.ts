@@ -38,8 +38,8 @@ const api: DesktopApi = {
   profile: () => ipcRenderer.invoke(INVOKE_CHANNELS.profile),
   collections: () => ipcRenderer.invoke(INVOKE_CHANNELS.collections),
   searchCollections: (query) => ipcRenderer.invoke(INVOKE_CHANNELS.searchCollections, query),
-  collectionPricing: (slug, venue, trait) =>
-    ipcRenderer.invoke(INVOKE_CHANNELS.collectionPricing, slug, venue, trait),
+  collectionPricing: (slug, trait) =>
+    ipcRenderer.invoke(INVOKE_CHANNELS.collectionPricing, slug, trait),
   collectionTraits: (slug) => ipcRenderer.invoke(INVOKE_CHANNELS.collectionTraits, slug),
   availableUpdate: () => ipcRenderer.invoke(INVOKE_CHANNELS.availableUpdate),
   openLatestRelease: () => ipcRenderer.invoke(INVOKE_CHANNELS.openLatestRelease),

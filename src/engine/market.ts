@@ -1,5 +1,7 @@
 import type { Address } from 'viem';
 
+import type { PriceStep } from './priceStep';
+
 /** The marketplaces a bid can be posted on. */
 export const VENUES = ['gondi', 'opensea'] as const;
 export type Venue = (typeof VENUES)[number];
@@ -44,10 +46,17 @@ export type OwnBid = {
 /** Everything one decision about a bid needs, read at one moment. */
 export type BidSnapshot = {
   /**
+   * Whether GONDI takes orders on the collection, whichever venue the bid is on; unset when the
+   * market cannot tell.
+   */
+  actionsEnabled?: boolean;
+  /**
    * The cheapest active listing the bid can fill with (of the collection, or with the trait), or
    * `null` when nothing is listed.
    */
   floorPrice: bigint | null;
+  /** The cheapest active listing of the collection, with the bid's trait or not; `null` with none. */
+  collectionFloorPrice: bigint | null;
   /**
    * The best bid another wallet makes that a seller of an item the bid can fill with would take
    * instead: a collection bid's competes with the collection bids, a trait bid's with the bids on
@@ -61,12 +70,14 @@ export type BidSnapshot = {
    * `levels` when the book holds them, which `level` pricing joins.
    */
   competingBidLevels?: bigint[];
-  /** The price grid the marketplace accepts bids on; `0n` when it has none. */
-  priceStep: bigint;
+  /** The price grid the marketplace accepts bids on: the step a bid at each price takes. */
+  priceStep: PriceStep;
   /** The wallet's bids on the scope: active ones, and those filled since `since`. */
   ownBids: OwnBid[];
   /** How many items the bid can fill with the wallet holds now. */
   held: number;
+  /** How many items of the collection the wallet holds, with the bid's trait or not. */
+  heldInCollection: number;
   balance: bigint;
   allowance: bigint;
 };
@@ -83,6 +94,12 @@ export type OwnListing = {
   active: boolean;
 };
 
+/**
+ * The best bid and the cheapest listing on the market's own book, whoever made them, the wallet
+ * included: what a trader on the marketplace sees. `null` on a side with no live order.
+ */
+export type TopOfBook = { bestBid: bigint | null; bestAsk: bigint | null };
+
 /** The collection's side of a listing decision: the same for every item, so read once a round. */
 export type ListingMarket = {
   /** The cheapest active listing of another item in the collection, or `null` when there is none. */
@@ -93,6 +110,8 @@ export type ListingMarket = {
   bestCompetingBid: bigint | null;
   /** Whether the marketplace may move the collection's items out of the wallet. */
   approved: boolean;
+  /** Whether GONDI takes listings of the collection; unset when the market cannot tell. */
+  tradingEnabled?: boolean;
 };
 
 /** The item's side of a listing decision. */
@@ -101,6 +120,20 @@ export type ItemListing = {
   ownListings: OwnListing[];
   /** Whether the wallet holds the item. */
   owned: boolean;
+};
+
+/** One trait's side of a listing decision: the items with it, held and listed by others. */
+export type TraitListing = {
+  trait: Trait;
+  /** The token ids of the items with the trait the wallet holds. */
+  held: bigint[];
+  /**
+   * The cheapest active listing of an item with the trait another wallet holds, or `null` with none,
+   * or when `held` is empty, as nothing is priced from it then.
+   */
+  lowestCompetingAsk: bigint | null;
+  /** Whether `lowestCompetingAsk` is a GONDI listing; unset when the market cannot tell. */
+  lowestCompetingAskOnGondi?: boolean;
 };
 
 /** Everything one decision about a listing needs. */
@@ -114,6 +147,15 @@ export type Fill = {
   /** What the buyer paid, in wei of ETH or WETH, before royalties and fees. */
   price: bigint;
   timestamp: Date;
+  /** The other wallet in the sale: the seller of a buy, the buyer of a sell; unset in a backtest. */
+  counterparty?: Address;
+  /** Where the sale happened, lowercase (`gondi`, `opensea`, ...). */
+  marketplace?: string;
+  /**
+   * What the seller did not receive of `price`, in basis points, when it differs by marketplace;
+   * the collection's `SaleTerms.feeBps` when unset, as it is outside a backtest.
+   */
+  feeBps?: bigint;
 };
 
 /** What a sale of one of the collection's items is worth to the wallet. */
@@ -175,10 +217,12 @@ export type MirrorListing = {
  * whose listings are signed off-chain and cancelled off-chain, so mirroring one costs no gas.
  */
 export type MirrorVenue = {
-  /** The grid the venue takes listing prices on. */
-  readonly priceStep: bigint;
+  /** The step the venue takes a listing at each price on. */
+  readonly priceStep: PriceStep;
   /** The wallet's live listings of the collection's items on the venue. */
   mirrorListings(slug: string): Promise<MirrorListing[]>;
+  /** What a sale of the collection's items pays in royalties and fees there, in basis points. */
+  mirrorFeeBps(slug: string): Promise<bigint>;
   placeMirrorListing(listing: {
     scope: ListingScope;
     price: bigint;
@@ -254,6 +298,17 @@ export interface Market extends ExitVenue {
   /** The token ids of the collection's items the wallet holds. */
   heldItems(slug: string): Promise<bigint[]>;
   listingMarket(slug: string): Promise<ListingMarket>;
+  /**
+   * The items with `trait` the wallet holds and the cheapest one listed by another wallet, for a
+   * listing's `traits`; unset when the market cannot tell, and the listing prices every item
+   * against the whole collection.
+   */
+  traitListing?(slug: string, trait: Trait): Promise<TraitListing>;
+  /**
+   * The collection's top of book on the market's own book, for the dashboards; unset when the
+   * market cannot tell, as in a backtest. The engine never prices from it.
+   */
+  topOfBook?(slug: string): Promise<TopOfBook>;
   /** Reads one item of the collection; call `listingMarket` for the collection first. */
   itemListing(scope: ListingScope, since: Date): Promise<ItemListing>;
   /** Lists the item. There is no listing cancel: one costs a transaction, so it is never automatic. */

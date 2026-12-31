@@ -1,11 +1,15 @@
 import { EventEmitter } from 'node:events';
 
-import { decideExit, resalePrice } from './exit';
+import { belowBy } from './basisPoints';
+import { decideExit, type ExitSale, rebuyCeiling, resalePrice, saleCooldowns } from './exit';
+import { highestOf, lowestOf } from './extremes';
 import {
   decideInventoryItem,
   decideListing,
   isCrossed,
   type ItemCost,
+  itemListingMarket,
+  itemReferencePrice,
   type ListingDecision,
   type ListingWaitReason,
   refreshMarginMs,
@@ -21,14 +25,21 @@ import type {
   LoanBook,
   Market,
   MirrorListing,
+  MirrorVenue,
   OwnBid,
   OwnListing,
+  SaleTerms,
+  TopOfBook,
+  Trait,
+  TraitListing,
   Venue,
 } from './market';
-import { decideMirror } from './mirror';
+import { decideMirror, type MirrorFees } from './mirror';
 import {
   carriedCollections,
+  type ClosedSale,
   dayStart,
+  itemKey,
   ledgerOf,
   type LossReport,
   lossReport,
@@ -36,15 +47,19 @@ import {
   pnlOf,
   type PnlReport,
   type Position,
+  salesWithProfit,
   tradedCollections,
+  type TraitFloors,
   valuedCollections,
   weekStart,
 } from './pnl';
-import { ladderPrices } from './pricing';
+import { offerPrices } from './pricing';
 import {
+  cancellableAt,
   type Decision,
   type HaltReason,
   isResaleWait,
+  rebuyCapped,
   reconcile,
   remaining,
   type ResaleWaitReason,
@@ -55,6 +70,7 @@ import {
   type BidTask,
   type ListingTask,
   type LossLimits,
+  rebuyAfterSaleOf,
   resaleExitOf,
   type Task,
   type TasksFile,
@@ -92,6 +108,8 @@ export type TaskState =
 export type LiveOrder = {
   side: 'bid' | 'listing';
   id: string;
+  /** Where it is posted: a bid on its own venue, a listing always on GONDI. */
+  venue: Venue;
   /** The item a listing sells; `undefined` for a bid. */
   tokenId: bigint | undefined;
   price: bigint;
@@ -106,14 +124,24 @@ type TaskRun<RunTask extends Task = Task> = {
   referenceFloor: bigint | null;
   /** What the task's live bids commit: see `commitmentOf`. */
   commitment: bigint;
-  /** What its `resaleBid` offer commits against `resaleLimit` instead; `0n` without one. */
+  /** What its live `resaleBid` offers commit against `resaleLimit` instead; `0n` without one. */
   resaleCommitment: bigint;
+  /**
+   * The ids of the task's live bids that are `resaleBid` offers, told apart by id because one the
+   * marketplace will not cancel yet outlives the resale price it was placed at.
+   */
+  resaleBidIds: ReadonlySet<string>;
   /** The floor and the items held as the task's latest bid snapshot read them; `null` before one. */
   floorPrice: bigint | null;
   held: number | null;
   /** The book as the task's latest read saw it, the wallet's own orders excluded; `null` before. */
   bestCompetingBid: bigint | null;
   lowestCompetingAsk: bigint | null;
+  /**
+   * Whether the marketplace may move the collection's items, as a listing task last read it; `null`
+   * before a read and for a bid.
+   */
+  approved: boolean | null;
   /**
    * The top price the task's latest bid snapshot priced its offers at, whether or not a cap kept
    * them down; `null` before one or when it could not be priced.
@@ -190,7 +218,15 @@ export type RoundReport = {
   /** The profit since `lossLimits.since`; `undefined` without `lossLimits` or while unmeasured. */
   pnl: PnlReport | undefined;
   tasks: TaskReport[];
+  /**
+   * The top of book of every task's collection on the market's own book, for the dashboards;
+   * empty when the market cannot tell. A collection whose read failed is left out.
+   */
+  topOfBook: CollectionTopOfBook[];
 };
+
+/** One collection's `TopOfBook`, by its slug. */
+export type CollectionTopOfBook = TopOfBook & { collection: string };
 
 type RunnerEvents = {
   state: [taskId: string, state: TaskState];
@@ -205,6 +241,9 @@ type RunnerEvents = {
 /** The best other wallet's bid on a collection and the gas price, as a round reads them. */
 type ExitOfferRead = { offer: ExitOffer | null; gasPrice: bigint };
 
+/** What an `openSeaListing` reads once a round: the wallet's OpenSea listings and `decideMirror`'s fees. */
+type MirrorBook = { listings: MirrorListing[]; fees: MirrorFees | null };
+
 /** What a `bidExit` reads once a round, before deciding on each held item. */
 type ExitMarket = ExitOfferRead & { pendingTransaction: boolean };
 
@@ -214,6 +253,16 @@ const LOSS_READ_GRACE_MS = 2 * 60_000;
 /** How far before the latest fill read each round re-reads, for sales the API indexes late. */
 const FILL_REREAD_MS = 60 * 60_000;
 const HOUR_MS = 60 * 60_000;
+/**
+ * How many collections' trait bids a round advances: each takes four API reads, so a file with ten
+ * on each of many collections would otherwise stretch every round and spend the API's request budget.
+ */
+const TRAIT_COLLECTIONS_PER_ROUND = 4;
+/**
+ * How far a collection's floor falls from its trait bids' last turn before they stop
+ * waiting for the next one: a bid just under the old floor could otherwise pay more than the new one.
+ */
+const URGENT_FLOOR_DROP_PERCENT = 1;
 /** How far either side of a loss window's start `readWindowFloors` also samples the floor. */
 const WINDOW_FLOOR_SAMPLE_MS = HOUR_MS;
 /** The most floor samples a `reference` is seeded from: one market read of a few dozen. */
@@ -251,6 +300,7 @@ const lossLimitReached = (loss: LossReport | undefined, slug: string) =>
 const bidOrder = (bid: OwnBid): LiveOrder => ({
   side: 'bid',
   id: bid.id,
+  venue: bid.venue,
   tokenId: undefined,
   price: bid.price,
   remaining: remaining(bid),
@@ -260,6 +310,7 @@ const bidOrder = (bid: OwnBid): LiveOrder => ({
 const listingOrder = (listing: OwnListing, tokenId: bigint): LiveOrder => ({
   side: 'listing',
   id: String(listing.id),
+  venue: 'gondi',
   tokenId,
   price: listing.price,
   remaining: 1,
@@ -281,38 +332,67 @@ const commitmentOf = (bids: OwnBid[]) => {
 };
 
 /**
- * The tasks that bid one collection's WETH together: collection bids of the same collection share
- * a key, every other task has its own.
+ * Which of a task's `activeBids` are `resaleBid` offers under `decision`: those `known` to be, and
+ * any at a `resale` decision's price, such as one a restart adopts. Once the task bids as usual, one
+ * at a price of its `ordinaryPrices` serves as that bid, and is a resale offer no longer.
+ */
+const resaleBidIdsOf = (
+  activeBids: OwnBid[],
+  known: ReadonlySet<string>,
+  decision: Decision,
+  ordinaryPrices: bigint[],
+): ReadonlySet<string> =>
+  new Set(
+    activeBids
+      .filter((bid) =>
+        decision.type === 'bid'
+          ? known.has(bid.id) && !ordinaryPrices.includes(bid.price)
+          : known.has(bid.id) || (decision.type === 'resale' && bid.price === decision.price),
+      )
+      .map((bid) => bid.id),
+  );
+
+/**
+ * The tasks that bid one collection's WETH together: the collection and trait bids of the same
+ * collection share a key, every other task has its own.
  */
 const exposureKey = (task: Task) =>
-  task.kind === 'collectionBid' ? `collection:${task.collection}` : `task:${task.id}`;
+  task.kind === 'listing' ? `task:${task.id}` : `collection:${task.collection}`;
 
 /**
- * Whether `run` and `other` share WETH against `exposureLimit`: collection bids of one collection
- * on different venues. Each holds the same WETH, and `maxItems` counts what the wallet holds of the
- * collection, so a fill on either venue stops both on the next round. Bids on one venue still add
- * up, since they can fill one after another before the next round counts the items.
+ * Whether `run` and `other` share WETH against `exposureLimit`: bids of one collection in
+ * different lanes (see `laneOf`). Each holds the same WETH, and the wallet's WETH balance, which
+ * every bid checks its own price against, still stops a second buy that leaves too little of it.
+ * Collection bids on one venue still add up, since they can fill one after another before the next
+ * round counts the items.
  */
 const sharesWeth = (run: TaskRun, other: TaskRun) =>
-  exposureKey(run.task) === exposureKey(other.task) && venueOf(run.task) !== venueOf(other.task);
-
-const venueOf = (task: Task) => (task.kind === 'listing' ? undefined : task.venue);
+  exposureKey(run.task) === exposureKey(other.task) && laneOf(run.task) !== laneOf(other.task);
 
 /**
- * What `runs` commit together against `exposureLimit`: per collection, the most any one venue's
- * tasks commit, the venues sharing WETH (see `sharesWeth`), summed over the collections.
+ * What a bid shares its collection's WETH across: a collection bid its venue, so a GONDI and an
+ * OpenSea bid count once, and each trait bid its own lane, so it counts once beside them too.
+ */
+const laneOf = (task: Task) => {
+  if (task.kind === 'listing') return undefined;
+  return task.kind === 'traitBid' ? `trait:${task.id}` : `venue:${task.venue}`;
+};
+
+/**
+ * What `runs` commit together against `exposureLimit`: per collection, the most any one lane's
+ * tasks commit, the lanes sharing WETH (see `sharesWeth`), summed over the collections.
  */
 const exposureOf = (runs: TaskRun[]) => {
   const collections = new Map<string, Map<string | undefined, bigint>>();
   for (const run of runs) {
-    const venues = collections.get(exposureKey(run.task)) ?? new Map<string | undefined, bigint>();
-    const venue = venueOf(run.task);
-    venues.set(venue, (venues.get(venue) ?? 0n) + run.commitment);
-    collections.set(exposureKey(run.task), venues);
+    const lanes = collections.get(exposureKey(run.task)) ?? new Map<string | undefined, bigint>();
+    const lane = laneOf(run.task);
+    lanes.set(lane, (lanes.get(lane) ?? 0n) + run.commitment);
+    collections.set(exposureKey(run.task), lanes);
   }
   return [...collections.values()].reduce(
-    (total, venues) =>
-      total + [...venues.values()].reduce((most, sum) => (sum > most ? sum : most), 0n),
+    (total, lanes) =>
+      total + [...lanes.values()].reduce((most, sum) => (sum > most ? sum : most), 0n),
     0n,
   );
 };
@@ -354,6 +434,14 @@ const isHeldBackPastSale = (state: TaskState) => {
   return reason !== undefined && !WAITS_A_SALE_ENDS.has(reason);
 };
 
+/** Names `bids`, which the marketplace will not cancel yet, and when the last of them can be. */
+const describeNotYetCancellable = (bids: OwnBid[]) => {
+  const from = Math.max(...bids.map((bid) => bid.cancellableFrom?.getTime() ?? 0));
+  const ids = bids.map((bid) => bid.id).join(', ');
+  return `bids ${ids} cannot be cancelled before ${new Date(from).toISOString()}`;
+};
+
+const isTraitRun = (run: TaskRun) => run.task.kind === 'traitBid';
 const isBidRun = (run: TaskRun): run is TaskRun<BidTask> => run.task.kind !== 'listing';
 const isListingRun = (run: TaskRun): run is TaskRun<ListingTask> => run.task.kind === 'listing';
 
@@ -361,7 +449,11 @@ const isListingRun = (run: TaskRun): run is TaskRun<ListingTask> => run.task.kin
  * Runs every task of a tasks file against a market, one round at a time: each round snapshots
  * every task that is not halted, in order (a disabled task starts halted and never runs), and carries out its `reconcile` decision. Tasks run one
  * after another rather than concurrently, so the exposure each one sees already counts the bids the
- * earlier ones placed this round.
+ * earlier ones placed this round. The trait bids of one collection are the exception: they count
+ * against the exposure limit as the largest of them, never as their sum, so they run at once, where
+ * the first of them sits in the file. With trait bids on more than `TRAIT_COLLECTIONS_PER_ROUND`
+ * collections, the collections take turns, that many a round (`dueTraitCollections`), and one whose
+ * floor fell does not wait for its turn (`floorFell`).
  *
  * With `wrapEth`, each round, once the loss is measured and before any task advances, wraps ETH
  * into WETH when the bids are short of it (`topUpWeth`).
@@ -403,22 +495,41 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private latestFill: Date | undefined;
   /** Each collection's floor when a loss window started, by `<slug>@<start>`, once its samples are past. */
   private readonly windowFloorsRead = new Map<string, bigint | null>();
+  /**
+   * The trait floor each item was last valued at. A sold item keeps its last one, which its sale is
+   * measured against; a restart forgets it, and the sale is measured from the collection's floor.
+   */
+  private readonly traitFloorsRead: TraitFloors = new Map();
   /** The loss and profit the latest fresh round measured, and when; `undefined` when it could not. */
   private lastMeasured:
     | { loss: Extract<LossReport, { status: 'measured' }>; pnl: PnlReport; at: Date }
     | undefined;
   /** The items the fills read so far say the wallet bought and still holds, with their cost. */
   private positions: Position[] = [];
+  /** The sales of items the wallet bought that the fills read so far, for `rebuyAfterSale`. */
+  private sales: ClosedSale[] = [];
+  /**
+   * Each collection's sale terms as the latest loss measure read them, for `rebuyAfterSale` and
+   * `coverFees`.
+   */
+  private readonly saleTermsRead = new Map<string, SaleTerms>();
   /**
    * How many sales into offers each task tried, by task id and UTC day, failed ones included so a
    * sale that keeps reverting cannot spend gas all day; in memory only.
    */
   private readonly exitsByDay = new Map<string, number>();
   /**
-   * The items this run sold into offers, by `slug#tokenId`: the holdings index trails a sale by up
-   * to a minute, and such an item must not be sold or listed again.
+   * The items this run sold into offers, by `itemKey`, until the holdings index drops them: it
+   * trails a sale by up to a minute, and such an item must not be sold or listed again meanwhile.
+   * One held again after that was bought back.
    */
   private readonly exited = new Set<string>();
+  /**
+   * The `bidExit` sales this run made, by collection slug, while their `rebuyCooldownMinutes` last:
+   * the collection's bids stay under what each brought in (`rebuyCeiling`). In memory only, so a
+   * restart lifts the cooldown.
+   */
+  private readonly exitSales = new Map<string, ExitSale[]>();
   /**
    * The `openSeaListing` tasks whose latest read found OpenSea listings, or that placed one since: a
    * task that holds nothing
@@ -436,11 +547,14 @@ export class Runner extends EventEmitter<RunnerEvents> {
    */
   private readonly listedSince = new Map<string, Date>();
   /**
-   * Each task's smoothed price for its `reference`, by task id: seeded from the market's floor
-   * history the first time, then moved by every price a round reads. In memory only; a restart
-   * seeds it again.
+   * Each task's smoothed prices for its `reference`, by task id and trait: the collection's is
+   * seeded from the market's floor history the first time and a trait's starts at its first price,
+   * then every price a round reads moves them. A collection's trait bids share one more, of the
+   * collection's floor (`bidReferenceOf`). In memory only, so a restart starts them again.
    */
   private readonly references = new Map<string, ReferencePrice>();
+  /** The `seedReference` reads in flight, by reference key: trait bids that share one run at once. */
+  private readonly referenceSeeds = new Map<string, Promise<ReferencePrice | undefined>>();
   /**
    * Each collection's `ExitOfferRead` this round, by slug, so a `resaleBid` and the `bidExit` that
    * sells what it buys read the offer once between them; emptied at the start of every round.
@@ -451,9 +565,18 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * as that task's snapshot counts it, when it did: that task holding more since means the offer
    * filled and its item is not sold yet, so no task on the collection puts another one up. Dropped
    * once that task bids as usual; in memory only, so after a restart only the `maxItems` check
-   * stands in for it.
+   * stands in for it. `since` is when the offer went up: an item bought from then on is the one it
+   * bought.
    */
-  private readonly resaleHeldAt = new Map<string, { taskId: string; held: number }>();
+  private readonly resaleHeldAt = new Map<string, { taskId: string; held: number; since: Date }>();
+  /** The collection whose trait bids had the last turn (see `dueTraitCollections`). */
+  private lastTraitTurn: string | undefined;
+  /** When each collection's trait bids last had a turn, by slug, and the seconds since the turn before. */
+  private readonly traitTurns = new Map<string, { at: Date; gapSeconds: number }>();
+  /** Each collection's floor as a GONDI bid on it last read it, by slug. */
+  private readonly lastFloors = new Map<string, bigint>();
+  /** `lastFloors` as it was at the last turn of each collection's trait bids. */
+  private readonly traitTurnFloors = new Map<string, bigint>();
 
   constructor(
     private readonly market: Market,
@@ -468,10 +591,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
       referenceFloor: null,
       commitment: 0n,
       resaleCommitment: 0n,
+      resaleBidIds: new Set(),
       floorPrice: null,
       held: null,
       bestCompetingBid: null,
       lowestCompetingAsk: null,
+      approved: null,
       targetPrice: null,
       orders: [],
     }));
@@ -505,22 +630,35 @@ export class Runner extends EventEmitter<RunnerEvents> {
 
   /**
    * Counts what disabled bid tasks' leftover bids commit, then advances every task that is not
-   * halted, and emits the round's `RoundReport` as `round`.
+   * halted, withdraws what a halt left up (`withdrawHaltedBids`), and emits the round's
+   * `RoundReport` as `round`.
    */
   async round() {
     const startedAt = this.now();
     this.exitOfferReads.clear();
     const { loss, pnl } = await this.reportLoss();
     if (this.file.lossLimits) {
-      this.positions = ledgerOf([...this.fillsRead.values()], this.file.lossLimits.since).positions;
+      const ledger = ledgerOf([...this.fillsRead.values()], this.file.lossLimits.since);
+      this.positions = ledger.positions;
+      this.sales = ledger.sales;
     }
     await this.topUpWeth();
     for (const run of this.runs) {
       if (isBidRun(run) && !run.task.enabled) await this.countLeftBids(run);
     }
+    const dueTraits = this.dueTraitCollections(loss);
+    const traitCollections = new Set<string>();
     for (const run of this.runs) {
-      if (run.state.status !== 'halted') await this.advance(run, loss);
+      const { collection } = run.task;
+      if (!isTraitRun(run)) await this.advanceOrWithdraw(run, loss);
+      else if (!traitCollections.has(collection)) {
+        traitCollections.add(collection);
+        if (dueTraits.has(collection) || this.floorFell(collection)) {
+          await this.advanceTraits(collection, loss);
+        }
+      }
     }
+    const topOfBook = await this.readTopOfBook();
     const finishedAt = this.now();
     this.emit('round', {
       finishedAt,
@@ -532,43 +670,138 @@ export class Runner extends EventEmitter<RunnerEvents> {
       fills: [...this.fillsRead.values()],
       pnl,
       tasks: this.runs.map((run) => ({ ...run })),
+      topOfBook,
     });
+  }
+
+  /** Advances the task, or withdraws what a halt left up. */
+  private async advanceOrWithdraw(run: TaskRun, loss: LossReport | undefined) {
+    if (run.state.status !== 'halted') await this.advance(run, loss);
+    else if (isBidRun(run) && run.task.enabled && run.orders.length > 0) {
+      await this.withdrawHaltedBids(run);
+    }
+  }
+
+  private traitRunsOf(slug: string) {
+    return this.runs.filter((run) => isTraitRun(run) && run.task.collection === slug);
+  }
+
+  /**
+   * The collections whose trait bids advance this round: the next `TRAIT_COLLECTIONS_PER_ROUND` in
+   * file order after the last turn, and any with a bid up that must not wait for its turn, as its
+   * collection's loss is at a cap or a recent sale's cooldown now holds bids under its price.
+   */
+  private dueTraitCollections(loss: LossReport | undefined) {
+    const slugs = [...new Set(this.runs.filter(isTraitRun).map((run) => run.task.collection))];
+    const next = this.lastTraitTurn === undefined ? 0 : slugs.indexOf(this.lastTraitTurn) + 1;
+    const turn = [...slugs.slice(next), ...slugs.slice(0, next)].slice(
+      0,
+      TRAIT_COLLECTIONS_PER_ROUND,
+    );
+    this.lastTraitTurn = turn.at(-1);
+    const urgent = slugs.filter((slug) => {
+      const orders = this.traitRunsOf(slug).flatMap((run) => run.orders);
+      const ceiling = this.rebuyCeilingOf(slug);
+      return (
+        (orders.length > 0 && lossLimitReached(loss, slug)) ||
+        (ceiling !== null && orders.some((order) => order.price > ceiling))
+      );
+    });
+    return new Set([...turn, ...urgent]);
+  }
+
+  /** Gives the collection's trait bids their turn, all at once. */
+  private async advanceTraits(slug: string, loss: LossReport | undefined) {
+    const at = this.now();
+    const previous = this.traitTurns.get(slug)?.at ?? at;
+    this.traitTurns.set(slug, { at, gapSeconds: (at.getTime() - previous.getTime()) / 1_000 });
+    await Promise.all(this.traitRunsOf(slug).map((run) => this.advanceOrWithdraw(run, loss)));
+    const floor = this.lastFloors.get(slug);
+    if (floor !== undefined) this.traitTurnFloors.set(slug, floor);
+  }
+
+  /**
+   * Whether the collection's floor fell `URGENT_FLOOR_DROP_PERCENT` since its trait bids' last turn.
+   * Between turns only the collection's own bid reads the floor, so without one this is never true.
+   */
+  private floorFell(slug: string) {
+    const floor = this.lastFloors.get(slug);
+    const turnFloor = this.traitTurnFloors.get(slug);
+    return (
+      floor !== undefined &&
+      turnFloor !== undefined &&
+      floor <= belowBy(turnFloor, URGENT_FLOOR_DROP_PERCENT)
+    );
+  }
+
+  /**
+   * The seconds until the task is next looked at, which its bids' refresh margin must outlast: the
+   * poll interval, or for a trait bid the time its collection's last turn took to come round.
+   */
+  private pollSecondsOf(task: BidTask) {
+    const gapSeconds =
+      task.kind === 'traitBid' ? this.traitTurns.get(task.collection)?.gapSeconds ?? 0 : 0;
+    return Math.max(this.file.pollSeconds, gapSeconds);
+  }
+
+  /**
+   * The top of book of every task's collection, one collection after another, so a round adds
+   * two reads per collection rather than a burst. A failed read leaves its collection out: the
+   * dashboards show a gap, and the tasks, which never price from it, carry on.
+   */
+  private async readTopOfBook(): Promise<CollectionTopOfBook[]> {
+    const { topOfBook } = this.market;
+    if (!topOfBook) return [];
+    const books: CollectionTopOfBook[] = [];
+    for (const collection of new Set(this.runs.map((run) => run.task.collection))) {
+      try {
+        books.push({ collection, ...(await topOfBook.call(this.market, collection)) });
+      } catch {
+        continue;
+      }
+    }
+    return books;
   }
 
   /**
    * The kill switch: stops the loop, waits out a round under way so it cannot place a bid after
    * the withdrawal, then withdraws every task's active bids and halts every task. Each task is
-   * withdrawn on its own, so one that fails leaves the others' withdrawal intact; the failed ones
-   * are named in the error thrown at the end and keep their state. Listings stay live until they
-   * expire: cancelling one costs a transaction.
+   * withdrawn on its own, so one that fails leaves the others' withdrawal intact, and the trait bids
+   * of one collection at once, so a file of many still stops quickly; the failed ones are named in
+   * the error thrown at the end and keep their state. A bid the marketplace will not cancel yet
+   * (`cancellableFrom`) fails its task the same way, after the task's other bids are withdrawn, with
+   * when to retry. Listings stay live until they expire: cancelling one costs a transaction.
    */
   async cancelAll() {
     await this.stop();
     const failures: string[] = [];
+    const traitCollections = new Set<string>();
     for (const run of this.runs) {
-      if (!isBidRun(run)) {
-        try {
-          if (isListingRun(run)) await this.hideLoanOffers(run.task);
-        } catch (error) {
-          failures.push(`${run.task.id}: ${String(error)}`);
-        }
-        this.update(run, { status: 'halted', reason: 'cancelledAll' });
-        continue;
-      }
-      try {
-        const snapshot = await this.market.snapshot(scopeOf(run.task), this.startedAt);
-        const active = snapshot.ownBids.filter((bid) => bid.active);
-        if (active.length > 0) await this.market.cancelBids(active);
-        run.commitment = 0n;
-        run.resaleCommitment = 0n;
-        run.orders = [];
-        this.update(run, { status: 'halted', reason: 'cancelledAll' });
-      } catch (error) {
-        failures.push(`${run.task.id}: ${String(error)}`);
+      const { collection } = run.task;
+      if (!isTraitRun(run)) failures.push(...(await this.cancelRun(run)));
+      else if (!traitCollections.has(collection)) {
+        traitCollections.add(collection);
+        const traitRuns = this.traitRunsOf(collection);
+        failures.push(...(await Promise.all(traitRuns.map((each) => this.cancelRun(each)))).flat());
       }
     }
     if (failures.length > 0) {
       throw new Error(`could not withdraw the bids of ${failures.join('; ')}`);
+    }
+  }
+
+  /** Withdraws one task for `cancelAll` and halts it, and returns why it could not, if it could not. */
+  private async cancelRun(run: TaskRun): Promise<string[]> {
+    try {
+      if (isBidRun(run)) {
+        const left = await this.withdrawActiveBids(run);
+        if (left.length > 0) return [`${run.task.id}: ${describeNotYetCancellable(left)}`];
+      } else if (isListingRun(run)) await this.hideLoanOffers(run.task);
+      this.update(run, { status: 'halted', reason: 'cancelledAll' });
+      return [];
+    } catch (error) {
+      if (!isBidRun(run)) this.update(run, { status: 'halted', reason: 'cancelledAll' });
+      return [`${run.task.id}: ${String(error)}`];
     }
   }
 
@@ -636,13 +869,59 @@ export class Runner extends EventEmitter<RunnerEvents> {
       ),
     );
     const windowFloors = await this.readWindowFloors(carriedCollections(ledger, now), now);
-    const loss = lossReport({ ledger, terms, ethUsd, now, limits, windowFloors });
+    await this.readTraitFloors(ledger.positions);
+    const traitFloors = this.traitFloorsRead;
+    const loss = lossReport({ ledger, terms, ethUsd, now, limits, windowFloors, traitFloors });
     const older = tradedCollections(ledger).filter((slug) => !valued.includes(slug));
     const olderTerms = await Promise.allSettled(older.map((slug) => this.market.saleTerms(slug)));
     for (const [index, result] of olderTerms.entries()) {
       if (result.status === 'fulfilled') terms.set(older[index], result.value);
     }
-    return { loss, pnl: { ethUsd, collections: pnlOf(ledger, terms) } };
+    for (const [slug, slugTerms] of terms) this.saleTermsRead.set(slug, slugTerms);
+    const collections = pnlOf(ledger, terms, traitFloors);
+    return { loss, pnl: { ethUsd, collections, sales: salesWithProfit(ledger, terms) } };
+  }
+
+  /**
+   * Reads into `traitFloorsRead` the floor of each held item with a trait the tasks file names, in
+   * a trait bid or a listing's `traits`: the highest of its traits' cheapest listings by another
+   * wallet. An item with none, or whose trait's read fails, is left to the collection's floor, which
+   * only values it lower.
+   */
+  private async readTraitFloors(positions: Position[]) {
+    const reads = await Promise.allSettled(
+      [...new Set(positions.map((position) => position.slug))].flatMap((slug) =>
+        this.traitsOf(slug).map(async (trait) => ({
+          slug,
+          listing: await this.market.traitListing?.(slug, trait),
+        })),
+      ),
+    );
+    const listings = reads.flatMap((read) => (read.status === 'fulfilled' ? [read.value] : []));
+    for (const position of positions) {
+      const asks = listings
+        .filter(
+          ({ slug, listing }) => slug === position.slug && listing?.held.includes(position.tokenId),
+        )
+        .map(({ listing }) => listing?.lowestCompetingAsk ?? 0n);
+      const floor = highestOf([0n, ...asks]);
+      if (floor > 0n) this.traitFloorsRead.set(itemKey(position), floor);
+      else this.traitFloorsRead.delete(itemKey(position));
+    }
+  }
+
+  /** The traits of the collection the tasks file names, each once. */
+  private traitsOf(slug: string): Trait[] {
+    const traits = this.file.tasks
+      .filter((task) => task.collection === slug)
+      .flatMap((task) =>
+        task.kind === 'traitBid' ? [task.trait] : task.kind === 'listing' ? task.traits ?? [] : [],
+      );
+    return traits.filter(
+      (trait, index) =>
+        traits.findIndex(({ type, value }) => type === trait.type && value === trait.value) ===
+        index,
+    );
   }
 
   /**
@@ -762,23 +1041,41 @@ export class Runner extends EventEmitter<RunnerEvents> {
     }
   }
 
+  /**
+   * Withdraws the bids a halt left up because the marketplace would not cancel them yet
+   * (`cancellableFrom`), each once it can, so a halted task keeps nothing up past that. A failed
+   * read or cancel keeps the task halted and is retried on the next round.
+   */
+  private async withdrawHaltedBids(run: TaskRun<BidTask>) {
+    try {
+      await this.withdrawActiveBids(run);
+    } catch {
+      return;
+    }
+  }
+
   private async advanceBid(run: TaskRun<BidTask>, loss: LossReport | undefined) {
     const snapshot = await this.market.snapshot(scopeOf(run.task), this.startedAt);
     if (!isCrossed(snapshot.floorPrice, snapshot.bestCompetingBid)) {
       run.referenceFloor ??= snapshot.floorPrice;
     }
+    if (run.task.venue === 'gondi' && snapshot.collectionFloorPrice !== null) {
+      this.lastFloors.set(run.task.collection, snapshot.collectionFloorPrice);
+    }
     run.floorPrice = snapshot.floorPrice;
     run.held = snapshot.held;
     run.bestCompetingBid = snapshot.bestCompetingBid;
-    const crossed = isCrossed(snapshot.floorPrice, snapshot.bestCompetingBid);
-    const referencePrice = await this.referenceOf(run.task, crossed ? null : snapshot.floorPrice);
-    run.targetPrice = ladderPrices(run.task, snapshot, referencePrice).at(0) ?? null;
+    const referencePrice = await this.bidReferenceOf(run.task, snapshot);
+    const ceiling = this.rebuyCeilingOf(run.task.collection);
+    const ordinaryPrices = offerPrices(rebuyCapped(run.task, ceiling), snapshot, referencePrice);
+    run.targetPrice = ordinaryPrices.at(0) ?? null;
     const input = {
+      rebuyCeiling: ceiling,
       referencePrice,
       task: run.task,
       snapshot,
       now: this.now(),
-      pollSeconds: this.file.pollSeconds,
+      pollSeconds: this.pollSecondsOf(run.task),
       referenceFloor: run.referenceFloor,
       exposureAvailable: this.file.exposureLimit - this.committedByOthers(run),
       lossLimitReached: lossLimitReached(loss, run.task.collection),
@@ -790,12 +1087,26 @@ export class Runner extends EventEmitter<RunnerEvents> {
       (decision.reason !== 'lossLimit' || freshlyMeasured(loss)) &&
       run.task.resaleBid
     ) {
-      decision = reconcile({ ...input, resalePrice: await this.resalePriceOf(run, snapshot) });
+      decision = reconcile({
+        ...input,
+        resalePrice: await this.resalePriceOf(run, snapshot, ceiling),
+      });
     }
-    const resaleAt = decision.type === 'resale' ? decision.price : null;
+    run.resaleBidIds = resaleBidIdsOf(
+      snapshot.ownBids.filter((bid) => bid.active),
+      run.resaleBidIds,
+      decision,
+      ordinaryPrices,
+    );
     const slug = run.task.collection;
     if (decision.type === 'resale') {
-      this.resaleHeldAt.set(slug, { taskId: run.task.id, held: snapshot.held });
+      const earlier = this.resaleHeldAt.get(slug);
+      const stillUp = earlier?.taskId === run.task.id && earlier.held === snapshot.held;
+      this.resaleHeldAt.set(slug, {
+        taskId: run.task.id,
+        held: snapshot.held,
+        since: stillUp ? earlier.since : this.now(),
+      });
     }
     if (decision.type === 'bid' && this.resaleHeldAt.get(slug)?.taskId === run.task.id) {
       this.resaleHeldAt.delete(slug);
@@ -804,18 +1115,20 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const leftUp = snapshot.ownBids.filter((bid) => bid.active && !cancelled.has(bid.id));
     const placements = decision.type === 'bid' || decision.type === 'resale' ? decision.place : [];
     for (const { price, quantity } of placements) {
-      leftUp.push(
-        await this.market.placeBid({
-          scope: scopeOf(run.task),
-          price,
-          quantity,
-          expiration: new Date(this.now().getTime() + run.task.expirationMinutes * 60_000),
-        }),
-      );
-      this.book(run, leftUp, resaleAt);
+      const placed = await this.market.placeBid({
+        scope: scopeOf(run.task),
+        price,
+        quantity,
+        expiration: new Date(this.now().getTime() + run.task.expirationMinutes * 60_000),
+      });
+      leftUp.push(placed);
+      if (decision.type === 'resale') {
+        run.resaleBidIds = new Set([...run.resaleBidIds, placed.id]);
+      }
+      this.book(run, leftUp);
     }
     if (decision.cancel.length > 0) await this.market.cancelBids(decision.cancel);
-    this.book(run, leftUp, resaleAt);
+    this.book(run, leftUp);
     if ((decision.type === 'bid' || decision.type === 'resale') && leftUp.length > 0) {
       const top = leftUp.reduce((best, bid) => (bid.price > best.price ? bid : best));
       this.update(run, {
@@ -833,14 +1146,30 @@ export class Runner extends EventEmitter<RunnerEvents> {
   /**
    * Books `bids`, the task's bids still live once its decision is carried out, as its orders and
    * its commitment: a bid the marketplace would not cancel yet stays up through a `wait` or beside
-   * a kept bid, and still counts against `exposureLimit` for every other task. The bids at
-   * `resaleAt`, the price of a `resale` decision, count against `resaleLimit` instead.
+   * a kept bid, and still counts against `exposureLimit` for every other task. The task's
+   * `resaleBid` offers (`resaleBidIds`) count against `resaleLimit` instead, for as long as they
+   * are live.
    */
-  private book(run: TaskRun, bids: OwnBid[], resaleAt: bigint | null = null) {
-    const isResale = (bid: OwnBid) => resaleAt !== null && bid.price === resaleAt;
+  private book(run: TaskRun, bids: OwnBid[]) {
+    const isResale = (bid: OwnBid) => run.resaleBidIds.has(bid.id);
     run.commitment = commitmentOf(bids.filter((bid) => !isResale(bid)));
     run.resaleCommitment = commitmentOf(bids.filter(isResale));
     run.orders = bids.map(bidOrder);
+  }
+
+  /**
+   * Withdraws the task's active bids the marketplace will cancel now, then books and returns the
+   * ones it will not cancel yet (`cancellableFrom`). A failed read or cancel throws and books
+   * nothing.
+   */
+  private async withdrawActiveBids(run: TaskRun<BidTask>) {
+    const snapshot = await this.market.snapshot(scopeOf(run.task), this.startedAt);
+    const active = snapshot.ownBids.filter((bid) => bid.active);
+    const withdrawable = cancellableAt(active, this.now());
+    if (withdrawable.length > 0) await this.market.cancelBids(withdrawable);
+    const left = active.filter((bid) => !withdrawable.includes(bid));
+    this.book(run, left);
+    return left;
   }
 
   /**
@@ -854,8 +1183,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * keeps the collection's resale offer), or when the price does not fit in what `resaleLimit` has
    * left.
    */
-  private async resalePriceOf(run: TaskRun<BidTask>, snapshot: BidSnapshot) {
-    const { task } = run;
+  private async resalePriceOf(
+    run: TaskRun<BidTask>,
+    snapshot: BidSnapshot,
+    ceiling: bigint | null,
+  ) {
+    const task = rebuyCapped(run.task, ceiling);
     const exitTask = resaleExitOf(this.file, task.collection);
     const exit = exitTask?.bidExit;
     if (!task.resaleBid || this.file.resaleLimit === undefined || !exitTask || !exit) return null;
@@ -892,6 +1225,29 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   /**
+   * The most the collection's bids may pay now (`rebuyCeiling`): under its `bidExit` sales, dropping
+   * those whose cooldown has run out, and under the cooldowns an enabled listing task's
+   * `rebuyAfterSale` puts on its sales (`saleCooldowns`). A sale of a collection whose terms no loss
+   * measure has read yet counts at its full price. `null` when no cooldown is left.
+   */
+  private rebuyCeilingOf(slug: string) {
+    const now = this.now();
+    const sales = (this.exitSales.get(slug) ?? []).filter((sale) => sale.until > now);
+    if (sales.length === 0) this.exitSales.delete(slug);
+    else this.exitSales.set(slug, sales);
+    const rule = rebuyAfterSaleOf(this.file, slug);
+    const listingCooldowns = rule
+      ? saleCooldowns(
+          this.sales.filter((sale) => sale.slug === slug),
+          this.saleTermsRead.get(slug)?.feeBps ?? 0n,
+          rule,
+          now,
+        )
+      : [];
+    return rebuyCeiling([...sales, ...listingCooldowns], now);
+  }
+
+  /**
    * Whether the task that last kept a resale offer up on the collection holds more than it did
    * then, by its latest snapshot (see `resaleHeldAt`).
    */
@@ -899,6 +1255,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const heldAt = this.resaleHeldAt.get(slug);
     const setter = heldAt && this.runs.find((run) => run.task.id === heldAt.taskId);
     return !!heldAt && !!setter && (setter.held ?? 0) > heldAt.held;
+  }
+
+  /** Whether the collection's latest `resaleBid` offer bought `position`, not sold again yet. */
+  private boughtToResell(position: Position | undefined) {
+    if (!position || !this.resaleItemUnsold(position.slug)) return false;
+    const offer = this.resaleHeldAt.get(position.slug);
+    return offer !== undefined && position.boughtAt >= offer.since;
   }
 
   /** The collection's `ExitOfferRead`, read once a round (see `exitOfferReads`). */
@@ -918,6 +1281,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const listingMarket = await this.market.listingMarket(scope.slug);
     const itemListing = await this.market.itemListing(scope, this.startedAt);
     run.lowestCompetingAsk = listingMarket.lowestCompetingAsk;
+    run.approved = listingMarket.approved;
     const snapshot = { ...listingMarket, ...itemListing };
     const now = this.now();
     const decision = decideListing({
@@ -946,23 +1310,39 @@ export class Runner extends EventEmitter<RunnerEvents> {
    */
   private async advanceInventory(run: TaskRun<ListingTask>) {
     const slug = run.task.collection;
-    const [listingMarket, tokenIds] = await Promise.all([
+    const [listingMarket, tokenIds, traitListings] = await Promise.all([
       this.market.listingMarket(slug),
       this.market.heldItems(slug),
+      this.traitListingsOf(run.task),
     ]);
     const itemListings = await Promise.allSettled(
       tokenIds.map((tokenId) => this.market.itemListing({ slug, tokenId }, this.startedAt)),
     );
     run.lowestCompetingAsk = listingMarket.lowestCompetingAsk;
-    const referencePrice = await this.listingReferenceOf(run.task, listingMarket);
+    run.approved = listingMarket.approved;
+    const collectionReference = await this.listingReferenceOf(run.task, listingMarket);
+    const traitReferences = await Promise.all(
+      traitListings.map(async ({ trait, held, lowestCompetingAsk }) => ({
+        held,
+        referencePrice: await this.listingReferenceOf(
+          run.task,
+          { ...listingMarket, lowestCompetingAsk },
+          trait,
+        ),
+      })),
+    );
     const feeBps = tokenIds.length > 0 ? await this.feeBpsOf(run.task) : undefined;
     const heldKeys = new Set(tokenIds.map((tokenId) => `${run.task.id}#${tokenId}`));
     for (const key of this.listedSince.keys()) {
       if (key.startsWith(`${run.task.id}#`) && !heldKeys.has(key)) this.listedSince.delete(key);
     }
+    const reportedKeys = new Set(tokenIds.map((tokenId) => itemKey({ slug, tokenId })));
+    for (const key of this.exited) {
+      if (key.startsWith(`${slug}#`) && !reportedKeys.has(key)) this.exited.delete(key);
+    }
     const items: { tokenId: bigint; state: ListingItemState }[] = [];
     const orders: LiveOrder[] = [];
-    const held = tokenIds.filter((tokenId) => !this.exited.has(`${slug}#${tokenId}`));
+    const held = tokenIds.filter((tokenId) => !this.exited.has(itemKey({ slug, tokenId })));
     const mirrors =
       held.length > 0 || this.mirrored.has(run.task.id)
         ? await this.readMirrors(run.task)
@@ -972,13 +1352,21 @@ export class Runner extends EventEmitter<RunnerEvents> {
         ? await this.readLoanBook(run.task)
         : undefined;
     const gondiListings = new Map<bigint, OwnListing[]>();
+    const unlistedPrices = new Map<bigint, bigint>();
     const unread = new Set<bigint>();
     let exitMarket = held.length > 0 ? await this.readExitMarket(run.task) : undefined;
     for (const [index, tokenId] of tokenIds.entries()) {
       const itemListing = itemListings[index];
       const scope = { slug, tokenId };
       if (!held.includes(tokenId)) continue;
-      const exited = exitMarket && (await this.exitItem(run.task, scope, exitMarket, held.length));
+      const { market: itemMarket, pricedByTrait } = itemListingMarket(
+        listingMarket,
+        tokenId,
+        traitListings,
+      );
+      const exited =
+        exitMarket &&
+        (await this.exitItem(run.task, scope, exitMarket, held.length, pricedByTrait));
       if (exited) exitMarket = undefined;
       if (exited?.status === 'sold') {
         const { venue, netPrice } = exited.offer;
@@ -988,19 +1376,26 @@ export class Runner extends EventEmitter<RunnerEvents> {
       if (itemListing.status === 'rejected') unread.add(tokenId);
       try {
         if (itemListing.status === 'rejected') throw itemListing.reason;
-        const snapshot = { ...listingMarket, ...itemListing.value };
+        const snapshot = {
+          ...itemMarket,
+          ...itemListing.value,
+        };
         const now = this.now();
         const decision = decideInventoryItem({
           task: run.task,
           snapshot,
-          referencePrice,
+          referencePrice: itemReferencePrice(collectionReference, tokenId, traitReferences),
           itemCost: this.itemCost(slug, tokenId, feeBps),
           now,
           pollSeconds: this.file.pollSeconds,
           listedSince: this.listedSinceOf(run.task, tokenId, now, snapshot.owned),
         });
         if (!decision) continue;
-        gondiListings.set(tokenId, snapshot.ownListings);
+        if (decision.type === 'wait' && decision.reason === 'tradingDisabled') {
+          unlistedPrices.set(tokenId, decision.price);
+        } else {
+          gondiListings.set(tokenId, snapshot.ownListings);
+        }
         const { state, listing } = await this.carryOutListing(run.task, scope, decision);
         items.push({ tokenId, state });
         if (listing) orders.push(listingOrder(listing, tokenId));
@@ -1009,39 +1404,99 @@ export class Runner extends EventEmitter<RunnerEvents> {
         items.push({ tokenId, state: { status: 'failing', error: String(error) } });
       }
     }
-    if (mirrors) await this.mirrorItems(run.task, mirrors, gondiListings, unread);
+    if (mirrors) await this.mirrorItems(run.task, mirrors, gondiListings, unlistedPrices, unread);
     if (loanBook) await this.lendItems(run.task, loanBook, gondiListings, unread);
     run.orders = orders;
     this.update(run, { status: 'listingInventory', items });
   }
 
   /**
+   * The listings of the task's `traits` this round, none without them or on a market that cannot
+   * tell, which lists every item against the whole collection.
+   */
+  private async traitListingsOf(task: ListingTask): Promise<TraitListing[]> {
+    if (!task.traits || !this.market.traitListing) return [];
+    const traitListing = this.market.traitListing.bind(this.market);
+    return Promise.all(task.traits.map((trait) => traitListing(task.collection, trait)));
+  }
+
+  /**
    * The task's smoothed price after `sample`, the price this round read (`null` when it read none,
    * which leaves the price as it was), or `null` for a task without a `reference`. The first time
    * it is seeded from the collection's floor history over three half-lives, hourly at most, so a
-   * restart does not start it over from today's floor; a trait bid, whose floor is the trait's, a
-   * market without history, or a read that fails, starts it at the first sample instead.
+   * restart does not start it over from today's floor; a `trait`'s price, which has no history, a
+   * market without history, or a read that fails, starts it at the first sample instead. A listing
+   * keeps one for each of its `traits` beside the collection's.
    */
-  private async referenceOf(task: Task, sample: bigint | null): Promise<bigint | null> {
+  private async referenceOf(
+    task: Task,
+    sample: bigint | null,
+    trait: Trait | undefined = task.kind === 'traitBid' ? task.trait : undefined,
+  ): Promise<bigint | null> {
     if (!task.reference) return null;
     const { halfLifeHours } = task.reference;
+    const key = JSON.stringify([task.id, trait?.type, trait?.value]);
+    return this.smoothedPrice(key, sample, halfLifeHours, trait ? undefined : task.collection);
+  }
+
+  /**
+   * The reference at `key` after `sample`, kept in `references`. The first time it is seeded from
+   * the floor history of the collection `seedSlug`, or starts at `sample` without one.
+   */
+  private async smoothedPrice(
+    key: string,
+    sample: bigint | null,
+    halfLifeHours: number,
+    seedSlug: string | undefined,
+  ): Promise<bigint | null> {
     const now = this.now();
-    let reference = this.references.get(task.id);
-    if (!reference && task.kind !== 'traitBid') {
-      reference = await this.seedReference(task.collection, halfLifeHours, now);
+    let reference = this.references.get(key);
+    if (!reference && seedSlug !== undefined) {
+      const seed = this.referenceSeeds.get(key) ?? this.seedReference(seedSlug, halfLifeHours, now);
+      this.referenceSeeds.set(key, seed);
+      reference = await seed;
+      this.referenceSeeds.delete(key);
     }
     if (sample !== null) reference = nextReference(reference, sample, now, halfLifeHours);
-    if (reference) this.references.set(task.id, reference);
+    if (reference) this.references.set(key, reference);
     return reference?.price ?? null;
   }
 
   /**
-   * A listing task's `referenceOf` the cheapest competing listing, which a crossed book leaves
-   * out, as a dust ask would otherwise drag the average down.
+   * A bid task's `referenceOf` the floor, which a crossed book leaves out. A trait bid with
+   * `maxCollectionFloorPercent` trades at the collection's price, so it takes the lower of its
+   * trait's average and the collection's, which has a history to seed from where the trait's starts
+   * at the first floor read: a bid started right after a jump would otherwise follow it.
    */
-  private async listingReferenceOf(task: ListingTask, market: ListingMarket) {
+  private async bidReferenceOf(task: BidTask, snapshot: BidSnapshot): Promise<bigint | null> {
+    const { floorPrice, collectionFloorPrice, bestCompetingBid } = snapshot;
+    const crossed = isCrossed(floorPrice, bestCompetingBid);
+    const ownReference = await this.referenceOf(task, crossed ? null : floorPrice);
+    if (
+      !task.reference ||
+      task.kind !== 'traitBid' ||
+      task.maxCollectionFloorPercent === undefined
+    ) {
+      return ownReference;
+    }
+    const { halfLifeHours } = task.reference;
+    const collectionReference = await this.smoothedPrice(
+      JSON.stringify(['collection', task.collection, halfLifeHours]),
+      isCrossed(collectionFloorPrice, bestCompetingBid) ? null : collectionFloorPrice,
+      halfLifeHours,
+      task.collection,
+    );
+    const references = [ownReference, collectionReference].filter((price) => price !== null);
+    return references.length > 0 ? lowestOf(references) : null;
+  }
+
+  /**
+   * A listing task's `referenceOf` the cheapest competing listing, of the collection or of one
+   * `trait`, which a crossed book leaves out, as a dust ask would otherwise drag the average down.
+   */
+  private async listingReferenceOf(task: ListingTask, market: ListingMarket, trait?: Trait) {
     const crossed = isCrossed(market.lowestCompetingAsk, market.bestCompetingBid);
-    return this.referenceOf(task, crossed ? null : market.lowestCompetingAsk);
+    return this.referenceOf(task, crossed ? null : market.lowestCompetingAsk, trait);
   }
 
   /** The collection's floor history folded into a `ReferencePrice`, or `undefined` without one. */
@@ -1106,17 +1561,22 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   /**
-   * With `openSeaListing` and an OpenSea key, the wallet's OpenSea listings of the collection, read
-   * once for the round, and noted in `mirrored`; `undefined` otherwise, or when the read fails, which is reported as
-   * `mirror` and leaves the OpenSea listings as they are this round.
+   * With `openSeaListing` and an OpenSea key, the wallet's OpenSea listings of the collection, noted
+   * in `mirrored`, and the fees `coverFees` evens out, read once for the round; `undefined`
+   * otherwise, or when a read fails, which is reported as `mirror` and leaves the OpenSea listings
+   * as they are this round.
    */
-  private async readMirrors(task: ListingTask): Promise<MirrorListing[] | undefined> {
-    if (!task.openSeaListing || !this.market.mirror) return undefined;
+  private async readMirrors(task: ListingTask): Promise<MirrorBook | undefined> {
+    const mirror = this.market.mirror;
+    if (!task.openSeaListing || !mirror) return undefined;
     try {
-      const mirrors = await this.market.mirror.mirrorListings(task.collection);
-      if (mirrors.length > 0) this.mirrored.add(task.id);
+      const listings = await mirror.mirrorListings(task.collection);
+      if (listings.length > 0) this.mirrored.add(task.id);
       else this.mirrored.delete(task.id);
-      return mirrors;
+      const fees = task.openSeaListing.coverFees
+        ? await this.mirrorFees(mirror, task.collection)
+        : null;
+      return { listings, fees };
     } catch (error) {
       this.emit('mirror', {
         status: 'failed',
@@ -1128,28 +1588,42 @@ export class Runner extends EventEmitter<RunnerEvents> {
     }
   }
 
+  /** What a sale pays on GONDI, as the loss measure read it when it did, and on `mirror`. */
+  private async mirrorFees(mirror: MirrorVenue, slug: string): Promise<MirrorFees> {
+    const terms = this.saleTermsRead.get(slug) ?? (await this.market.saleTerms(slug));
+    return { gondiBps: terms.feeBps, mirrorBps: await mirror.mirrorFeeBps(slug) };
+  }
+
   /**
    * Carries out `decideMirror` for every item the round listed or that has an OpenSea listing,
    * cancelling before placing; an item whose GONDI read failed is left as it is. `gondiListings`
-   * holds each listed item's GONDI listings, so an item missing from it (sold, moved, or no longer
-   * held) has its OpenSea listings cancelled. Each item fails on its own, reported as `mirror`.
+   * holds each listed item's GONDI listings, and `unlistedPrices` the price of each item GONDI takes
+   * no listing of, so an item missing from both (sold, moved, or no longer held) has its OpenSea
+   * listings cancelled. Each item fails on its own, reported as `mirror`.
    */
   private async mirrorItems(
     task: ListingTask,
-    mirrors: MirrorListing[],
+    { listings: mirrors, fees }: MirrorBook,
     gondiListings: Map<bigint, OwnListing[]>,
+    unlistedPrices: Map<bigint, bigint>,
     unread: Set<bigint>,
   ) {
     const mirror = this.market.mirror;
     if (!task.openSeaListing || !mirror) return;
     const { markupPercent, expirationMinutes } = task.openSeaListing;
-    const tokenIds = new Set([...gondiListings.keys(), ...mirrors.map((item) => item.tokenId)]);
+    const tokenIds = new Set([
+      ...gondiListings.keys(),
+      ...unlistedPrices.keys(),
+      ...mirrors.map((item) => item.tokenId),
+    ]);
     for (const tokenId of tokenIds) {
       if (unread.has(tokenId)) continue;
       const now = this.now();
       const decision = decideMirror({
         markupPercent,
+        fees,
         gondiListings: gondiListings.get(tokenId) ?? [],
+        unlistedPrice: unlistedPrices.get(tokenId),
         mirrors: mirrors.filter((item) => item.tokenId === tokenId),
         priceStep: mirror.priceStep,
         refreshMarginMs: refreshMarginMs(expirationMinutes, this.file.pollSeconds),
@@ -1344,17 +1818,21 @@ export class Runner extends EventEmitter<RunnerEvents> {
     scope: ListingScope,
     exitMarket: ExitMarket,
     held: number,
+    pricedByTrait: boolean,
   ) {
     const exit = task.bidExit;
     if (!exit) return undefined;
     const now = this.now();
     const dayKey = `${task.id}#${dayStart(now).toISOString()}`;
+    const position = this.positions.find(
+      (held) => held.slug === scope.slug && held.tokenId === scope.tokenId,
+    );
     const decision = decideExit({
       exit,
       minPrice: task.minPrice,
-      position: this.positions.find(
-        (position) => position.slug === scope.slug && position.tokenId === scope.tokenId,
-      ),
+      position,
+      pricedByTrait,
+      boughtToResell: this.boughtToResell(position),
       ...exitMarket,
       ownTopBid: this.ownTopBid(task.collection, held),
       bidsFull: this.bidsFull(task.collection, held),
@@ -1378,7 +1856,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
       });
       return { status: 'failed' as const };
     }
-    this.exited.add(`${scope.slug}#${scope.tokenId}`);
+    this.exited.add(itemKey(scope));
+    if (exit.rebuyCooldownMinutes > 0) {
+      const until = new Date(now.getTime() + exit.rebuyCooldownMinutes * 60_000);
+      const sales = this.exitSales.get(scope.slug) ?? [];
+      this.exitSales.set(scope.slug, [...sales, { proceeds: decision.proceeds, until }]);
+    }
     this.emit('exit', {
       status: 'sold',
       taskId: task.id,

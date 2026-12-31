@@ -24,6 +24,13 @@ describe('parseTasksFile', () => {
     ['a ladder of more than 10 offers', { ladder: { offers: 11, spacing: '0.01' } }],
     ['a ladder without a spacing', { ladder: { offers: 3 } }],
     ['a ladder spacing of zero', { ladder: { offers: 3, spacing: '0' } }],
+    ['a ladder gap of zero levels', { ladder: { offers: 3, gapLevels: 0 } }],
+    ['a ladder wall of zero items', { ladder: { offers: 3, gapLevels: 5, wallItems: 0 } }],
+    ['a ladder gap of more than 100 levels', { ladder: { offers: 3, gapLevels: 101 } }],
+    [
+      'a ladder with both a spacing and a gap',
+      { ladder: { offers: 3, spacing: '0.01', gapLevels: 5 } },
+    ],
     [
       'an outbid by both steps and a percentage',
       { pricing: { mode: 'outbid', steps: 1, percent: 1 } },
@@ -43,6 +50,14 @@ describe('parseTasksFile', () => {
     [
       'a trait bid with an empty value',
       { kind: 'traitBid', trait: { type: 'Background', value: '' } },
+    ],
+    [
+      'a trait bid with maxCollectionItems alone',
+      {
+        kind: 'traitBid',
+        trait: { type: 'Background', value: 'Blue' },
+        maxCollectionItems: 3,
+      },
     ],
     [
       'a trait bid on OpenSea',
@@ -115,6 +130,21 @@ describe('parseTasksFile ladder', () => {
     expect(taskOf({ ladder: { offers: 5, spacing: '0.02' } }).ladder).toEqual({
       offers: 5,
       spacing: eth('0.02'),
+    });
+  });
+
+  test('reads a gap in grid levels', () => {
+    expect(taskOf({ ladder: { offers: 10, gapLevels: 5 } }).ladder).toEqual({
+      offers: 10,
+      gapLevels: 5,
+    });
+  });
+
+  test('reads a wall', () => {
+    expect(taskOf({ ladder: { offers: 6, gapLevels: 5, wallItems: 1 } }).ladder).toEqual({
+      offers: 6,
+      gapLevels: 5,
+      wallItems: 1,
     });
   });
 
@@ -239,9 +269,10 @@ describe('parseTasksFile listings', () => {
     expect(listingTaskOf({ tokenId: undefined }).tokenId).toBeUndefined();
   });
 
-  test('marks an OpenSea listing up 3% for an hour by default', () => {
+  test('marks an OpenSea listing up 3% or its fees for an hour by default', () => {
     expect(listingTaskOf({ tokenId: undefined, openSeaListing: {} }).openSeaListing).toEqual({
       markupPercent: 3,
+      coverFees: true,
       expirationMinutes: 60,
     });
   });
@@ -278,6 +309,8 @@ describe('parseTasksFile listings', () => {
       'an OpenSea listing under 15 minutes',
       { tokenId: undefined, openSeaListing: { expirationMinutes: 10 } },
     ],
+    ['trait pricing on one token id', { traits: [{ type: 'Eyes', value: 'Zombie' }] }],
+    ['an empty list of traits', { tokenId: undefined, traits: [] }],
     ['a loan offer on one token id', { loanOffer: {} }],
     ['a loan of 0% of the price', { tokenId: undefined, loanOffer: { principalPercent: 0 } }],
     [

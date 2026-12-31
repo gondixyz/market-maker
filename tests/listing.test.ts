@@ -4,6 +4,8 @@ import {
   decideInventoryItem,
   decideListing,
   type DecideListingInput,
+  itemListingMarket,
+  itemReferencePrice,
   targetListingPrice,
 } from '../src/engine/listing';
 import type { ListingTask } from '../src/engine/task';
@@ -164,6 +166,19 @@ describe('decideListing', () => {
     expect(decide({ snapshot })).toEqual({ type: 'place', price: eth('9.49') });
   });
 
+  test('waits with its price, over a live cheaper listing, when GONDI takes no listings', () => {
+    const snapshot = listingSnapshotOf({
+      tradingEnabled: false,
+      ownListings: [listingOf({ price: eth('9.5') })],
+    });
+
+    expect(decide({ snapshot })).toEqual({
+      type: 'wait',
+      reason: 'tradingDisabled',
+      price: eth('9.99'),
+    });
+  });
+
   test('waits for an on-chain cancel rather than list above a live cheaper listing', () => {
     const snapshot = listingSnapshotOf({
       lowestCompetingAsk: eth('11'),
@@ -297,5 +312,87 @@ describe('a crossed book', () => {
       listedSince: NOW,
     });
     expect(decision).toEqual({ type: 'wait', reason: 'crossedBook' });
+  });
+});
+
+describe('itemListingMarket', () => {
+  const collection = { lowestCompetingAsk: eth('10'), bestCompetingBid: eth('9'), approved: true };
+  const zombie = { type: 'Eyes', value: 'Zombie' };
+  const brim = { type: 'Hat', value: 'Bayc Flipped Brim' };
+  const traitListing = (trait: typeof zombie, ask: string | null, onGondi = false) => ({
+    trait,
+    held: [1n],
+    lowestCompetingAsk: ask === null ? null : eth(ask),
+    lowestCompetingAskOnGondi: onGondi,
+  });
+
+  test.each([
+    ['an item without a listed trait', 2n, [traitListing(zombie, '12')], eth('10'), false],
+    ['an item with a trait listed higher', 1n, [traitListing(zombie, '12')], eth('12'), true],
+    ['an item with a trait listed lower', 1n, [traitListing(zombie, '8')], eth('10'), false],
+    [
+      'an item with a trait listed at the floor',
+      1n,
+      [traitListing(zombie, '10')],
+      eth('10'),
+      false,
+    ],
+    [
+      'an item with a trait nobody else lists, whose price is unknown',
+      1n,
+      [traitListing(zombie, null)],
+      null,
+      true,
+    ],
+    [
+      'an item with a trait nobody else lists and one listed',
+      1n,
+      [traitListing(zombie, null), traitListing(brim, '12')],
+      eth('12'),
+      true,
+    ],
+    [
+      'an item with two traits, the higher one',
+      1n,
+      [traitListing(zombie, '12'), traitListing(brim, '14')],
+      eth('14'),
+      true,
+    ],
+  ])('%s', (_name, tokenId, traitListings, ask, pricedByTrait) => {
+    const item = itemListingMarket(collection, tokenId, traitListings);
+    expect(item.market.lowestCompetingAsk).toBe(ask);
+    expect(item.pricedByTrait).toBe(pricedByTrait);
+  });
+
+  test("takes the trait listing's venue and keeps the collection's bid", () => {
+    expect(itemListingMarket(collection, 1n, [traitListing(zombie, '12', true)]).market).toEqual({
+      lowestCompetingAsk: eth('12'),
+      lowestCompetingAskOnGondi: true,
+      bestCompetingBid: eth('9'),
+      approved: true,
+    });
+  });
+});
+
+describe('itemReferencePrice', () => {
+  const reference = (held: bigint[], price: string | null) => ({
+    held,
+    referencePrice: price === null ? null : eth(price),
+  });
+
+  test.each([
+    ['an item without the trait', eth('10'), [reference([2n], '14')], eth('10')],
+    [
+      'the highest of its traits',
+      eth('10'),
+      [reference([1n], '14'), reference([1n], '12')],
+      eth('14'),
+    ],
+    ['a trait under the collection', eth('10'), [reference([1n], '8')], eth('10')],
+    ['a trait not priced yet', eth('10'), [reference([1n], null)], eth('10')],
+    ['a trait without a collection price', null, [reference([1n], '14')], eth('14')],
+    ['no price at all', null, [reference([1n], null)], null],
+  ])('%s', (_name, collectionReference, traitReferences, expected) => {
+    expect(itemReferencePrice(collectionReference, 1n, traitReferences)).toBe(expected);
   });
 });

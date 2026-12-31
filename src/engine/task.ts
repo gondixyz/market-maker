@@ -3,8 +3,11 @@ import { z } from 'zod';
 
 import { VENUES } from './market';
 
-/** The most tasks one file runs: room for a bid and a listing on each of 25 collections. */
-export const MAX_TASKS = 50;
+/**
+ * The most tasks one file runs: room for a GONDI bid, an OpenSea bid and a listing on each of 32
+ * collections, and ten trait bids on each of 16 of them.
+ */
+export const MAX_TASKS = 256;
 
 /** The most offers one bid task's `ladder` keeps live. */
 export const MAX_LADDER_OFFERS = 10;
@@ -152,6 +155,9 @@ const taskFields = {
   maxPrice: ether,
 };
 
+/** A trait as the collection's metadata names it, e.g. `Eyes: Zombie`, matched exactly. */
+const trait = z.object({ type: z.string().min(1), value: z.string().min(1) });
+
 /**
  * What every bid kind takes. Its floor and items held are those of what it can fill with: the
  * collection for a collection bid, the items with the trait for a trait bid. A trait bid competes
@@ -182,15 +188,31 @@ const bidFields = {
    */
   maxHeldValue: ether.optional(),
   /**
-   * Keep `offers` offers live instead of one: the top one at the `pricing` price, the others on
-   * the next multiples of `spacing` ETH below it, none under `minPrice`. They share the top
-   * offer's WETH, so `exposureLimit` counts the task as its top offer alone.
+   * Keep `offers` offers live instead of one: the top one at the `pricing` price, the others
+   * either on the next multiples of `spacing` ETH below it or, with `gapLevels`, on consecutive
+   * levels of the price grid from at least `gapLevels` levels below it; none under `minPrice`.
+   * They share the top offer's WETH, so `exposureLimit` counts the task as its top offer alone.
+   * With `wallItems`, the lower offers stay up once the wallet holds `maxItems`, the top one
+   * withdrawn, until it holds `wallItems` more. With `wallOnly`, the top one is never placed, so
+   * the lower offers are all the task bids, below `maxItems` as at it.
    */
   ladder: z
-    .object({
-      offers: z.number().int().positive().max(MAX_LADDER_OFFERS),
-      spacing: ether.refine((spacing) => spacing > 0n, 'spacing must be above zero'),
-    })
+    .union([
+      z.object({
+        offers: z.number().int().positive().max(MAX_LADDER_OFFERS),
+        spacing: ether.refine((spacing) => spacing > 0n, 'spacing must be above zero'),
+        gapLevels: z.never().optional(),
+        wallItems: z.number().int().positive().optional(),
+        wallOnly: z.boolean().optional(),
+      }),
+      z.object({
+        offers: z.number().int().positive().max(MAX_LADDER_OFFERS),
+        gapLevels: z.number().int().positive().max(100),
+        spacing: z.never().optional(),
+        wallItems: z.number().int().positive().optional(),
+        wallOnly: z.boolean().optional(),
+      }),
+    ])
     .optional(),
   /**
    * While the task would wait on `maxItems`, `maxHeldValue` or `exposureLimit`, keep one offer for
@@ -220,7 +242,21 @@ const task = z
       ...bidFields,
       kind: z.literal('traitBid'),
       /** The trait as the collection's metadata names it, matched exactly. */
-      trait: z.object({ type: z.string().min(1), value: z.string().min(1) }),
+      trait,
+      /**
+       * Bid only while the wallet holds fewer than this many items of the collection, with the
+       * trait or not: `maxItems` counts the trait's alone, so many trait bids on one collection
+       * would each buy their own. Needs `maxItems`, as the cap pauses the task rather than halting
+       * it. Off when omitted.
+       */
+      maxCollectionItems: z.number().int().positive().optional(),
+      /**
+       * Never bid above this share of the collection's floor, and do not bid without one: for a
+       * trait that sells at the collection's price, whose own cheapest listing can sit well above
+       * what the item would sell for. A `reference` then averages the collection's floor too, and
+       * holds the bid under the lower average. Off when omitted.
+       */
+      maxCollectionFloorPercent: z.number().positive().max(100).optional(),
     }),
     /**
      * A listing of one item the wallet owns or, without `tokenId`, of every item of the collection
@@ -251,6 +287,12 @@ const task = z
         })
         .optional(),
       /**
+       * Price each held item that has one of these traits against the other listings of its trait
+       * rather than the whole collection, so an item bought for a sought-after trait is not sold at
+       * the collection's floor; see `itemListingMarket`. Off when omitted.
+       */
+      traits: z.array(trait).min(1).optional(),
+      /**
        * Also sell a held item into the collection bid of another wallet that pays most, on GONDI or
        * on OpenSea, with a transaction, when that pays at least what the item cost, or, once it has been held `afterHours`, loses at most
        * `maxLossPercent` of it. Off when omitted; see `decideExit`.
@@ -259,15 +301,32 @@ const task = z
         .object({
           afterHours: z.number().nonnegative().default(6),
           maxLossPercent: z.number().nonnegative().max(100).default(1),
+          /**
+           * For the first `hours` an item is held, sell it only when that pays `percent` over what
+           * it cost, the stop loss included. Off when omitted: a sale that pays the cost is enough.
+           */
+          minProfit: z
+            .object({
+              percent: z.number().positive().max(100).default(2),
+              hours: z.number().positive().default(72),
+            })
+            .optional(),
           /** The most sales the task tries this way in a UTC day, failed ones included. */
           maxPerDay: z.number().int().positive().default(2),
           /** No sale while gas costs more than this, in gwei. */
           maxGasGwei: z.number().positive().default(30),
+          /**
+           * For this long after a sale, no bid on the collection pays as much as the sale brought
+           * in, so its buyer cannot sell the item straight back at a profit; 0 turns it off.
+           */
+          rebuyCooldownMinutes: z.number().nonnegative().default(60),
         })
         .optional(),
       /**
        * Also list each held item on OpenSea, `markupPercent` above its GONDI listing, so GONDI stays
-       * the cheaper place to buy it. Signed and cancelled off-chain, with the run's OpenSea key; the
+       * the cheaper place to buy it. With `coverFees` the price is higher where OpenSea's required
+       * royalties and fees take more than that over GONDI's, so a sale there never leaves less than
+       * one on GONDI. Signed and cancelled off-chain, with the run's OpenSea key; the
        * OpenSea listing follows the GONDI one and is cancelled once the item is gone. Off when
        * omitted; see `decideMirror`. It lasts `expirationMinutes`, longer than a GONDI listing by
        * default: cancelled off-chain whenever the GONDI price moves, it needs no short life, and a
@@ -276,6 +335,7 @@ const task = z
       openSeaListing: z
         .object({
           markupPercent: z.number().positive().max(100).default(3),
+          coverFees: z.boolean().default(true),
           expirationMinutes: z.number().int().min(15).default(60),
         })
         .optional(),
@@ -288,8 +348,22 @@ const task = z
         .object({ marginPercent: z.number().nonnegative().max(100).default(0) })
         .optional(),
       /**
+       * For `cooldownMinutes` after each sale of an item the bot bought, by listing or any other
+       * way, keep every bid on the collection under what the sale brought in once its royalties
+       * and fees are paid, less `marginPercent`, so a buyer who sells the item straight back into
+       * a bid leaves the bot that margin. The sales come from the fills `lossLimits` reads. Off
+       * when omitted; see `saleCooldowns`.
+       */
+      rebuyAfterSale: z
+        .object({
+          cooldownMinutes: z.number().positive().default(360),
+          marginPercent: z.number().nonnegative().max(100).default(2),
+        })
+        .optional(),
+      /**
        * Never list more than `maxBelowPercent` under the smoothed cheapest competing listing
-       * (`referenceFields`), so a sudden dip does not pull the listing down with it. Off when
+       * (`referenceFields`), so a sudden dip does not pull the listing down with it. An item with
+       * some of the task's `traits` is held up by theirs too (`itemReferencePrice`). Off when
        * omitted.
        */
       reference: z
@@ -342,10 +416,21 @@ const task = z
     message: 'openSeaListing lists the inventory, so it takes a listing without tokenId',
     path: ['openSeaListing'],
   })
+  .refine((task) => task.kind !== 'listing' || !task.traits || task.tokenId === undefined, {
+    message: 'traits prices the inventory, so it takes a listing without tokenId',
+    path: ['traits'],
+  })
   .refine((task) => task.kind !== 'listing' || !task.loanOffer || task.tokenId === undefined, {
     message: 'loanOffer lends against the inventory, so it takes a listing without tokenId',
     path: ['loanOffer'],
   })
+  .refine(
+    (task) =>
+      task.kind !== 'traitBid' ||
+      task.maxCollectionItems === undefined ||
+      task.maxItems !== undefined,
+    { message: 'maxCollectionItems needs maxItems', path: ['maxCollectionItems'] },
+  )
   .refine((task) => task.kind !== 'traitBid' || task.venue === 'gondi', {
     message: 'trait bids are posted on GONDI only for now',
     path: ['venue'],
@@ -435,6 +520,15 @@ const tasksFile = z
       path: ['lossLimits'],
     },
   )
+  .refine(
+    (file) =>
+      file.lossLimits !== undefined ||
+      !file.tasks.some((task) => task.enabled && task.kind === 'listing' && task.rebuyAfterSale),
+    {
+      message: 'rebuyAfterSale needs lossLimits: the sales are read from the fills it measures',
+      path: ['lossLimits'],
+    },
+  )
   .refine((file) => file.resaleLimit !== undefined || !resellsFills(file), {
     message: 'resaleBid needs resaleLimit: its offers do not count against exposureLimit',
     path: ['resaleLimit'],
@@ -461,6 +555,7 @@ export type Task = z.output<typeof task>;
 export type BidTask = Exclude<Task, { kind: 'listing' }>;
 export type ListingTask = Extract<Task, { kind: 'listing' }>;
 export type BidExit = NonNullable<ListingTask['bidExit']>;
+export type RebuyAfterSale = NonNullable<ListingTask['rebuyAfterSale']>;
 export type LoanOfferTerms = NonNullable<ListingTask['loanOffer']>;
 export type LossLimits = z.output<typeof lossLimits>;
 export type TasksFile = z.output<typeof tasksFile>;
@@ -470,6 +565,12 @@ export type TasksFile = z.output<typeof tasksFile>;
  * is either run whole or not at all.
  */
 export const parseTasksFile = (raw: unknown): TasksFile => tasksFile.parse(raw);
+
+/** The `rebuyAfterSale` of the enabled listing task on `slug` that sets one, if any. */
+export const rebuyAfterSaleOf = ({ tasks }: { tasks: Task[] }, slug: string) =>
+  tasks
+    .filter((task): task is ListingTask => task.enabled && task.kind === 'listing')
+    .find((task) => task.collection === slug && task.rebuyAfterSale)?.rebuyAfterSale;
 
 /** Whether any of the file's enabled listing tasks sells held items into other wallets' bids. */
 export function exitsIntoBids({ tasks }: { tasks: Task[] }) {

@@ -10,6 +10,7 @@ import {
   zeroHash,
 } from 'viem';
 
+import { withGasHeadroom } from '../engine/gas';
 import type {
   BidScope,
   BidSnapshot,
@@ -26,8 +27,12 @@ import type {
   OwnListing,
   OwnLoanOffer,
   SaleTerms,
+  TopOfBook,
   Trait,
+  TraitListing,
 } from '../engine/market';
+import { itemKey } from '../engine/pnl';
+import { wethBidStep } from '../engine/priceStep';
 import {
   type ApiOrder,
   type CollectionMarket,
@@ -62,10 +67,27 @@ const OPEN_LOAN_OFFER_STATUSES = [
 const OWN_LOAN_OFFERS_PAGE = 100;
 
 const NATIVE_MARKETPLACE = 'MarketPlace.Native';
+
+/** A sale's `MarketPlace.<Name>` as a lowercase name, GONDI's own `Native` as `gondi`. */
+export const marketplaceOf = (marketPlace: string) =>
+  marketPlace === NATIVE_MARKETPLACE
+    ? 'gondi'
+    : marketPlace.replace(/^MarketPlace\./, '').toLowerCase();
 const ACTIVE_STATUS = 'OrderStatus.Active';
 const OWN_ORDERS_PAGE = 50;
 const CLOSED_STATUSES: OrderStatus[] = ['Executed', 'Cancelled', 'Expired'];
 const MAX_CANCELS_PER_CALL = 50;
+/**
+ * How long after its start GONDI refuses to cancel a bid off-chain: the backend takes an off-chain
+ * cancel only once a bid is five minutes old by its created date (FLO-8250), and reports
+ * `cancelsOffChain: false` before then. Five minutes, plus a margin for the seconds between a bid's
+ * start time and when the backend records it, as for OpenSea.
+ */
+const OFF_CHAIN_CANCEL_DELAY_MS = 330_000;
+
+/** When GONDI first takes an off-chain cancel of a bid that started at `placedAt`. */
+const cancellableFrom = (placedAt: Date) =>
+  new Date(placedAt.getTime() + OFF_CHAIN_CANCEL_DELAY_MS);
 /** The most orders the API serves in one page of the competing bid book. */
 const BOOK_PAGE = 20;
 /** The most `floorPriceAt` samples one floor history read asks for. */
@@ -93,8 +115,6 @@ type ClosedBidsRead = {
 };
 
 const BPS = 10_000n;
-/** How far over the estimate and the gas price a sale's gas limit and fee cap reach. */
-const GAS_HEADROOM_PERCENT = 120n;
 
 /** Seaport's ConduitController on Ethereum, which deploys and names every Seaport conduit. */
 const CONDUIT_CONTROLLER: Address = '0x00000000F9490004C11Cef243f5400493c00Ad63';
@@ -115,8 +135,6 @@ type ListingCollection = {
   royalties: Royalty[];
 };
 
-const itemKey = ({ slug, tokenId }: ListingScope) => `${slug}#${tokenId}`;
-
 /** A loan offer's id for the engine: its contract and its id there, which hiding it needs. */
 const loanOfferId = (contractAddress: Address, offerId: bigint) => `${contractAddress}:${offerId}`;
 
@@ -133,7 +151,10 @@ const toOwnListing = (order: ApiOrder): OwnListing => ({
   active: order.status === ACTIVE_STATUS,
 });
 
-/** The royalties a listing must pay, as the order's fees: each a share of the price. */
+/**
+ * The royalties an order must pay, as the order's fees: each a share of the price. GONDI refuses an
+ * order on a collection with a required royalty, listing or bid, unless its fees pay each one.
+ */
 const requiredRoyaltyFees = (royalties: Royalty[], price: bigint) =>
   royalties
     .filter((royalty) => royalty.required)
@@ -221,6 +242,7 @@ const toOwnBid = (order: ApiOrder): OwnBid => ({
   maxExecutions: order.maxExecutions,
   active: order.status === ACTIVE_STATUS,
   cancelsOffChain: order.cancelsOffChain,
+  cancellableFrom: cancellableFrom(order.startTime),
 });
 
 /**
@@ -237,6 +259,19 @@ const closedReadStart = (read: ClosedBidsRead) =>
       ),
     ),
   );
+
+/** The read of `key` under way in `reads`, or a new one from `start`, dropped once it settles. */
+const shared = <Key, Value>(
+  reads: Map<Key, Promise<Value>>,
+  key: Key,
+  start: () => Promise<Value>,
+): Promise<Value> => {
+  const pending = reads.get(key);
+  if (pending) return pending;
+  const read = start().finally(() => reads.delete(key));
+  reads.set(key, read);
+  return read;
+};
 
 /**
  * The engine's market on GONDI, through the `gondi` SDK. Bids are WETH collection bids on GONDI's
@@ -270,17 +305,24 @@ const closedReadStart = (read: ClosedBidsRead) =>
  * must count at once, or `maxItems` would let the task buy one more.
  */
 export class GondiMarket implements Market, LoanVenue {
-  private readonly priceSteps = new Map<number, bigint>();
   private readonly collectionIds = new Map<string, number>();
+  /** Each bid collection's royalties, by slug, as its latest snapshot read them. */
+  private readonly bidRoyalties = new Map<string, Royalty[]>();
   private readonly listingCollections = new Map<string, ListingCollection>();
   private readonly nftIds = new Map<string, number>();
   private readonly traitIds = new Map<string, number>();
+  /** The `heldNfts` reads under way, by collection. */
+  private readonly heldNftsReads = new Map<string, Promise<HeldNft[]>>();
+  /** The `collectionMarket` reads of a bid's snapshot under way, by collection. */
+  private readonly marketReads = new Map<string, Promise<CollectionMarket>>();
+  /** The reads of a collection's best competing collection bid under way, by its id. */
+  private readonly bestCollectionBidReads = new Map<number, Promise<ApiOrder[]>>();
   private readonly closedBidsReads = new Map<string, ClosedBidsRead>();
 
   /**
    * `priceApi` is where market prices are read: the floor, the best competing bid, the lowest
    * competing listing and ETH's USD price. It defaults to `api`, which serves everything else (the
-   * wallet's own orders, holdings and sales, price steps and fees); a separate one lets a test
+   * wallet's own orders, holdings and sales, and fees); a separate one lets a test
    * stack trade at another deployment's prices, live or replayed (`PriceReplay`), matching
    * collections by slug since ids differ.
    */
@@ -376,12 +418,16 @@ export class GondiMarket implements Market, LoanVenue {
     }
   }
 
+  /**
+   * Snapshots of one collection asked for at once, as the runner asks for its trait bids, share the
+   * reads that are the collection's: its market, its best competing bid and the items held.
+   */
   async snapshot(scope: BidScope, since: Date): Promise<BidSnapshot> {
-    const market = await this.api.collectionMarket({
-      slug: scope.slug,
-      currencies: [zeroAddress, WETH],
-    });
+    const market = await shared(this.marketReads, scope.slug, () =>
+      this.api.collectionMarket({ slug: scope.slug, currencies: [zeroAddress, WETH] }),
+    );
     this.collectionIds.set(scope.slug, market.collectionId);
+    this.bidRoyalties.set(scope.slug, market.royalties);
     const prices = await this.priceMarket(scope.slug, market);
     const priceBook = await this.scopeBook(this.priceApi, scope, prices);
     const ownBook =
@@ -389,27 +435,29 @@ export class GondiMarket implements Market, LoanVenue {
     if (ownBook.traitId !== undefined && scope.kind === 'trait') {
       this.traitIds.set(traitKey(scope.slug, scope.trait), ownBook.traitId);
     }
-    const [competing, ownBids, priceStep, held, balance, allowance] = await Promise.all([
+    const [competing, ownBids, held, balance, allowance] = await Promise.all([
       this.competingBook(priceBook.competing, scope.levels ?? 1),
       this.ownBids(ownBook, since),
-      this.priceStep(market.collectionId),
       this.held(scope, market.contractAddress),
       this.gondi.currencyBalance({ tokenAddress: WETH }),
       this.gondi.currencyAllowance({ tokenAddress: WETH, to: SEAPORT }),
     ]);
     return {
+      actionsEnabled: market.actionsEnabled,
       floorPrice: priceBook.floorPrice,
+      collectionFloorPrice: prices.floorPrice,
       bestCompetingBid: competing.levels[0] ?? null,
       bestCompetingBidOnGondi: competing.bestOnGondi,
       competingBidLevels: competing.levels,
       ownBids,
-      priceStep,
-      held,
+      priceStep: wethBidStep,
+      ...held,
       balance,
       allowance,
     };
   }
 
+  /** Signs and publishes a WETH bid on `scope`, paying each royalty its collection requires. */
   async placeBid({ scope, price, quantity, expiration }: Parameters<Market['placeBid']>[0]) {
     const placedAt = new Date(Math.floor(Date.now() / 1_000) * 1_000);
     const now = BigInt(placedAt.getTime() / 1_000);
@@ -422,7 +470,7 @@ export class GondiMarket implements Market, LoanVenue {
       maxExecutions: BigInt(quantity),
       startTime: now,
       expirationTime: BigInt(Math.floor(expiration.getTime() / 1_000)),
-      fees: [],
+      fees: requiredRoyaltyFees(this.bidRoyalties.get(scope.slug) ?? [], price),
     });
     return {
       id: String(order.id),
@@ -434,6 +482,7 @@ export class GondiMarket implements Market, LoanVenue {
       maxExecutions: quantity,
       active: true,
       cancelsOffChain: true,
+      cancellableFrom: cancellableFrom(placedAt),
     };
   }
 
@@ -486,8 +535,13 @@ export class GondiMarket implements Market, LoanVenue {
   }
 
   async heldItems(slug: string) {
-    const items = await this.api.heldNfts({ slug, owner: this.account });
+    const items = await this.heldNfts(slug);
     return items.map((item) => item.tokenId);
+  }
+
+  /** The wallet's items of the collection; reads asked for while one is under way share it. */
+  private heldNfts(slug: string): Promise<HeldNft[]> {
+    return shared(this.heldNftsReads, slug, () => this.api.heldNfts({ slug, owner: this.account }));
   }
 
   async listingMarket(slug: string): Promise<ListingMarket> {
@@ -516,6 +570,25 @@ export class GondiMarket implements Market, LoanVenue {
       lowestCompetingAskOnGondi: lowestAsk?.marketPlace === NATIVE_MARKETPLACE,
       bestCompetingBid,
       approved,
+      tradingEnabled: market.tradingEnabled,
+    };
+  }
+
+  async traitListing(slug: string, trait: Trait): Promise<TraitListing> {
+    const items = await this.heldNfts(slug);
+    const held = items.filter((item) => hasTrait(item, trait)).map((item) => item.tokenId);
+    if (held.length === 0) return { trait, held, lowestCompetingAsk: null };
+    const lowestAsk = await this.api.traitAsk({
+      slug,
+      trait,
+      excludeTokenIds: held,
+      currencies: [zeroAddress, WETH],
+    });
+    return {
+      trait,
+      held,
+      lowestCompetingAsk: lowestAsk?.price ?? null,
+      lowestCompetingAskOnGondi: lowestAsk?.marketPlace === NATIVE_MARKETPLACE,
     };
   }
 
@@ -554,6 +627,39 @@ export class GondiMarket implements Market, LoanVenue {
       venue: 'gondi',
       netPrice: best.price - (best.price * feeBps) / BPS,
     };
+  }
+
+  /**
+   * The best live WETH collection bid and the cheapest live listing on GONDI's own book, the
+   * wallet's included, read from the API the bot trades on. Orders indexed from other marketplaces
+   * are left out, and so are listings reserved for one wallet and orders past their expiration,
+   * which the API can still report active, so a side reads one page and takes its best live order.
+   */
+  async topOfBook(slug: string): Promise<TopOfBook> {
+    const collectionId = await this.collectionId(slug);
+    const now = Date.now();
+    const book = { marketplaces: ['NATIVE'], limit: BOOK_PAGE } satisfies Partial<OrdersFilter>;
+    const [bids, asks] = await Promise.all([
+      this.api.orders({
+        ...book,
+        side: 'BID',
+        ...collectionBook(collectionId),
+        currencies: [WETH],
+        sortBy: [{ field: 'PRICE', order: 'DESC' }],
+      }),
+      this.api.orders({
+        ...book,
+        side: 'ASK',
+        collections: [collectionId],
+        orderTypes: ['SINGLE_NFT'],
+        taker: zeroAddress,
+        currencies: [zeroAddress, WETH],
+        sortBy: [{ field: 'PRICE', order: 'ASC' }],
+      }),
+    ]);
+    const bestLive = ({ orders }: { orders: ApiOrder[] }) =>
+      orders.find((order) => order.expiration.getTime() > now)?.price ?? null;
+    return { bestBid: bestLive(bids), bestAsk: bestLive(asks) };
   }
 
   async gasPrice() {
@@ -595,8 +701,8 @@ export class GondiMarket implements Market, LoanVenue {
       this.gondi.bcClient.estimateGas({ account: this.account, to: SEAPORT, data }),
       this.gondi.bcClient.getGasPrice(),
     ]);
-    const gas = (estimate * GAS_HEADROOM_PERCENT) / 100n;
-    const maxFeePerGas = (gasPrice * GAS_HEADROOM_PERCENT) / 100n;
+    const gas = withGasHeadroom(estimate);
+    const maxFeePerGas = withGasHeadroom(gasPrice);
     const proceeds = offer.netPrice - gas * maxFeePerGas;
     if (proceeds < minProceeds) {
       throw new Error(
@@ -651,12 +757,15 @@ export class GondiMarket implements Market, LoanVenue {
           `a sale of ${sale.nft.collection.slug} #${sale.nft.tokenId} was paid in ${sale.currencyAddress}`,
         );
       }
+      const side = isAddressEqual(sale.receiver, this.account) ? 'buy' : 'sell';
       return {
         slug: sale.nft.collection.slug,
         tokenId: sale.nft.tokenId,
-        side: isAddressEqual(sale.receiver, this.account) ? 'buy' : 'sell',
+        side,
         price: sale.price,
         timestamp: sale.timestamp,
+        counterparty: getAddress(side === 'buy' ? sale.sender : sale.receiver),
+        marketplace: marketplaceOf(sale.marketPlace),
       };
     });
   }
@@ -757,17 +866,49 @@ export class GondiMarket implements Market, LoanVenue {
       : this.priceApi.collectionMarket({ slug, currencies: [zeroAddress, WETH] });
   }
 
+  /**
+   * The cheapest listing of another wallet's that any buyer can take. One reserved for a single
+   * wallet is left out, as GONDI's floor does: nobody else can buy at its price.
+   */
   private async lowestCompetingAsk(collectionId: number) {
-    const { orders } = await this.priceApi.orders({
-      side: 'ASK',
-      collections: [collectionId],
-      orderTypes: ['SINGLE_NFT'],
-      excludeMakers: [this.account],
-      currencies: [zeroAddress, WETH],
-      sortBy: [{ field: 'PRICE', order: 'ASC' }],
-      limit: 1,
-    });
+    const orders = await this.liveCompetingOrders(
+      {
+        side: 'ASK',
+        collections: [collectionId],
+        orderTypes: ['SINGLE_NFT'],
+        taker: zeroAddress,
+        currencies: [zeroAddress, WETH],
+        sortBy: [{ field: 'PRICE', order: 'ASC' }],
+      },
+      (live) => live.length > 0,
+    );
     return orders.at(0);
+  }
+
+  /**
+   * Other wallets' orders matching `filter` on the price API, in its order, a page at a time until
+   * `isEnough` of them, the book ends, or `MAX_BOOK_PAGES` pages are read. Orders past their
+   * expiration are left out, which the API can still report active.
+   */
+  private async liveCompetingOrders(
+    filter: OrdersFilter,
+    isEnough: (orders: ApiOrder[]) => boolean,
+  ) {
+    const now = Date.now();
+    const live: ApiOrder[] = [];
+    let after: string | undefined;
+    for (let page = 0; page < MAX_BOOK_PAGES; page += 1) {
+      const { orders, nextCursor } = await this.priceApi.orders({
+        ...filter,
+        excludeMakers: [this.account],
+        limit: BOOK_PAGE,
+        after,
+      });
+      live.push(...orders.filter((order) => order.expiration.getTime() > now));
+      if (!nextCursor || isEnough(live)) break;
+      after = nextCursor;
+    }
+    return live;
   }
 
   private async ownListings(scope: ListingScope, collectionId: number, since: Date) {
@@ -840,20 +981,27 @@ export class GondiMarket implements Market, LoanVenue {
   }
 
   /**
-   * How many items the bid on `scope` can fill with the wallet holds: of the collection on-chain,
-   * at once after a fill. With a trait, the items the API's owners index shows with it, plus every
-   * item the wallet holds on-chain that the index, trailing a fill by up to a minute, does not show
-   * yet: one of those may be the fill, so it counts as having the trait until the index says.
+   * How many items the wallet holds of the collection (`heldInCollection`), on-chain, so at once
+   * after a fill, and how many of them the bid on `scope` can fill with (`held`). With a trait, the
+   * items the API's owners index shows with it, plus every item the wallet holds on-chain that the
+   * index, trailing a fill by up to a minute, does not show yet: one of those may be the fill, so
+   * it counts as having the trait until the index says.
    */
   private async held(scope: BidScope, contractAddress: Address) {
-    if (scope.kind === 'collection') return this.balanceOf(contractAddress);
+    if (scope.kind === 'collection') {
+      const heldInCollection = await this.balanceOf(contractAddress);
+      return { held: heldInCollection, heldInCollection };
+    }
     const { slug, trait } = scope;
     const [items, balance] = await Promise.all([
-      this.api.heldNfts({ slug, owner: this.account }),
+      this.heldNfts(slug),
       this.balanceOf(contractAddress),
     ]);
     const withTrait = items.filter((item) => hasTrait(item, trait)).length;
-    return withTrait + Math.max(0, balance - items.length);
+    return {
+      held: withTrait + Math.max(0, balance - items.length),
+      heldInCollection: balance,
+    };
   }
 
   /** How many of the collection's items the wallet holds, read on-chain. */
@@ -884,29 +1032,27 @@ export class GondiMarket implements Market, LoanVenue {
   }
 
   /**
-   * The WETH bids of `book` that hold its best `levels` price levels, best first, the wallet's own
-   * excluded: one order for one level, else the book a page at a time until it holds that many
-   * distinct prices, ends, or `MAX_BOOK_PAGES` pages are read. Fewer levels than asked leave
-   * `level` pricing without a price, so a book cut short waits rather than bids too high.
+   * The live WETH bids of `book` that hold its best `levels` price levels, best first, the wallet's
+   * own excluded (`liveCompetingOrders`). Fewer levels than asked leave `level` pricing without a
+   * price, so a book cut short waits rather than bids too high.
    */
-  private async bookOrders(book: BookFilter, levels: number) {
-    const orders: ApiOrder[] = [];
-    let after: string | undefined;
-    for (let page = 0; page < MAX_BOOK_PAGES; page += 1) {
-      const read = await this.priceApi.orders({
+  private bookOrders(book: BookFilter, levels: number) {
+    const [collectionId] = book.collections ?? [];
+    return levels === 1 && collectionId !== undefined
+      ? shared(this.bestCollectionBidReads, collectionId, () => this.readBookOrders(book, levels))
+      : this.readBookOrders(book, levels);
+  }
+
+  private readBookOrders(book: BookFilter, levels: number) {
+    return this.liveCompetingOrders(
+      {
         side: 'BID',
         ...book,
-        excludeMakers: [this.account],
         currencies: [WETH],
         sortBy: [{ field: 'PRICE', order: 'DESC' }],
-        limit: levels === 1 ? 1 : BOOK_PAGE,
-        after,
-      });
-      orders.push(...read.orders);
-      if (!read.nextCursor || bidLevels(orders).length >= levels) break;
-      after = read.nextCursor;
-    }
-    return orders;
+      },
+      (live) => bidLevels(live).length >= levels,
+    );
   }
 
   /**
@@ -963,13 +1109,5 @@ export class GondiMarket implements Market, LoanVenue {
       if (page.nextCursor === null || recent.length < page.orders.length) return closed;
       after = page.nextCursor;
     }
-  }
-
-  private async priceStep(collectionId: number) {
-    const cached = this.priceSteps.get(collectionId);
-    if (cached !== undefined) return cached;
-    const wethStep = await this.api.priceStep(collectionId);
-    this.priceSteps.set(collectionId, wethStep);
-    return wethStep;
   }
 }

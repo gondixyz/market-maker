@@ -3,7 +3,7 @@ import type { Gondi } from 'gondi';
 import { zeroAddress } from 'viem';
 
 import type { BidScope, ExitOffer } from '../src/engine/market';
-import type { ApiOrder, GondiApi, HeldNft, OrdersFilter } from '../src/gondi/api';
+import type { ApiOrder, GondiApi, HeldNft, OrdersFilter, TraitAsk } from '../src/gondi/api';
 import { bidLevels, GondiMarket, MULTI_SOURCE_LOAN, SEAPORT, WETH } from '../src/gondi/market';
 import { bidOf, eth } from './fakeMarket';
 
@@ -39,16 +39,25 @@ class StubApi {
   closed: ApiOrder[] = [];
   /** The other wallets' collection bids. */
   competing: ApiOrder[] = [];
+  /** Asks reserved for one wallet, which a read without a `taker` lists before every other. */
+  reservedAsks: ApiOrder[] = [];
   /** The other wallets' bids on the trait. */
   competingOnTrait: ApiOrder[] = [];
   closedPagesRead = 0;
   competingReads: OrdersFilter[] = [];
+  actionsEnabled = true;
   ownReads: OrdersFilter[] = [];
   /** The trait every `traitMarket` call answers: its id on this deployment and its floor. */
   trait = { traitId: 42, floorPrice: 3n as bigint | null };
   traitReads: unknown[][] = [];
   heldItems: HeldNft[] = [];
   heldReads: unknown[] = [];
+  traitAskRead: TraitAsk | null = null;
+  readonly traitAskReads: unknown[] = [];
+  royalties: { beneficiary: string; percentage: number; required: boolean }[] = [];
+  /** GONDI's own book, every wallet's orders, best first on each side. */
+  gondiBook: Record<'BID' | 'ASK', ApiOrder[]> = { BID: [], ASK: [] };
+  gondiBookReads: OrdersFilter[] = [];
 
   constructor(
     private readonly collectionId = 7,
@@ -60,13 +69,10 @@ class StubApi {
       collectionId: this.collectionId,
       contractAddress: '0x0000000000000000000000000000000000000002',
       seaportConduitKey: `0x${'0'.repeat(64)}`,
+      actionsEnabled: this.actionsEnabled,
       floorPrice: this.floorPrice,
-      royalties: [],
+      royalties: this.royalties,
     };
-  }
-
-  async priceStep() {
-    return 1n;
   }
 
   floorReads: Date[][] = [];
@@ -89,16 +95,35 @@ class StubApi {
     return this.trait;
   }
 
+  async traitAsk(filter: unknown) {
+    this.traitAskReads.push(filter);
+    return this.traitAskRead;
+  }
+
   async heldNfts(filter: unknown) {
     this.heldReads.push(filter);
     return this.heldItems;
   }
 
+  private reservedFor(filter: OrdersFilter) {
+    return filter.side === 'ASK' && filter.taker === undefined ? this.reservedAsks : [];
+  }
+
   async orders(filter: OrdersFilter) {
+    if (filter.marketplaces && !filter.makers) {
+      this.gondiBookReads.push(filter);
+      return {
+        orders: [...this.reservedFor(filter), ...this.gondiBook[filter.side]],
+        nextCursor: null,
+      };
+    }
     if (filter.makers) this.ownReads.push(filter);
     if (filter.excludeMakers) {
       this.competingReads.push(filter);
-      const book = filter.traits ? this.competingOnTrait : this.competing;
+      const book = [
+        ...this.reservedFor(filter),
+        ...(filter.traits ? this.competingOnTrait : this.competing),
+      ];
       const start = Number(filter.after ?? 0);
       const end = start + (filter.limit ?? book.length);
       return {
@@ -120,6 +145,9 @@ class StubApi {
   }
 }
 
+/** The expiration of an order the API still reports active after it expired. */
+const EXPIRED = { expiration: new Date(Date.now() - MINUTE) };
+
 const gondi = {
   account: { address: '0x0000000000000000000000000000000000000001' },
   bcClient: { readContract: async () => 0n },
@@ -139,6 +167,36 @@ const BLUE = { type: 'Background', value: 'Blue' };
 const traitScope: BidScope = { kind: 'trait', trait: BLUE, slug: 'pudgypenguins', venue: 'gondi' };
 
 describe('GondiMarket', () => {
+  test('reads each fill with the other wallet and where it sold, GONDI as gondi', async () => {
+    const sale = (sender: string, receiver: string, marketPlace: string) => ({
+      price: eth('1'),
+      currencyAddress: zeroAddress,
+      sender,
+      receiver,
+      marketPlace,
+      timestamp: new Date('2030-01-01T00:00:00Z'),
+      nft: { tokenId: 1n, collection: { slug: 'pudgypenguins' } },
+    });
+    const wallet = gondi.account.address;
+    const other = '0x00000000000000000000000000000000000000aa';
+    const api = {
+      sales: async () => [
+        sale(other, wallet, 'MarketPlace.Native'),
+        sale(wallet, other, 'MarketPlace.OpenSea'),
+      ],
+    };
+    const market = new GondiMarket(gondi, api as unknown as GondiApi);
+
+    const fills = await market.fills(new Date('2029-12-01T00:00:00Z'));
+
+    expect(
+      fills.map(({ side, counterparty, marketplace }) => [side, counterparty, marketplace]),
+    ).toEqual([
+      ['buy', '0x00000000000000000000000000000000000000AA', 'gondi'],
+      ['sell', '0x00000000000000000000000000000000000000AA', 'opensea'],
+    ]);
+  });
+
   test('reads closed bids in full once, then only those that can have closed since', async () => {
     const api = new StubApi();
     const since = new Date(Date.now() - 10_000 * MINUTE);
@@ -200,8 +258,9 @@ describe('GondiMarket', () => {
     ]);
   });
 
-  test('reads prices from the price API and the own bids from the main one', async () => {
+  test('reads prices from the price API, and the own bids and the actions from the main one', async () => {
     const api = new StubApi(7, 100n);
+    api.actionsEnabled = false;
     api.active = [bid(2, 1, { status: 'OrderStatus.Active' })];
     api.competing = [bid(3, 1, { price: 50n })];
     const priceApi = new StubApi(1_234, 6n);
@@ -209,11 +268,66 @@ describe('GondiMarket', () => {
 
     const snapshot = await marketOn(api, priceApi).snapshot(scope, new Date());
 
+    expect(snapshot.actionsEnabled).toBe(false);
     expect(snapshot.floorPrice).toBe(6n);
     expect(snapshot.bestCompetingBid).toBe(5n);
     expect(snapshot.ownBids.map((own) => own.id)).toEqual(['2']);
     expect(api.competingReads).toEqual([]);
     expect(priceApi.competingReads.map((filter) => filter.collections)).toEqual([[1_234]]);
+  });
+
+  test('holds a bid until GONDI takes its off-chain cancel, 5.5 minutes after its start', async () => {
+    const api = new StubApi();
+    const young = bid(2, 1, { status: 'OrderStatus.Active', cancelsOffChain: false });
+    const old = bid(1, 10, { status: 'OrderStatus.Active' });
+    api.active = [young, old];
+
+    const snapshot = await marketOn(api).snapshot(scope, new Date());
+    const heldUntil = (id: string) =>
+      snapshot.ownBids.find((own) => own.id === id)?.cancellableFrom?.getTime();
+
+    expect(heldUntil('2')).toBe(young.startTime.getTime() + 330_000);
+    expect(heldUntil('1')).toBe(old.startTime.getTime() + 330_000);
+    expect(heldUntil('2')).toBeGreaterThan(Date.now());
+    expect(heldUntil('1')).toBeLessThan(Date.now());
+  });
+});
+
+describe('GondiMarket trait listings', () => {
+  const RED = { type: 'Background', value: 'Red' };
+
+  test('reads the held items once and the listings of the traits they have only', async () => {
+    const api = new StubApi(7, 100n);
+    api.heldItems = [
+      { tokenId: 1n, traits: [BLUE] },
+      { tokenId: 2n, traits: [] },
+    ];
+    api.traitAskRead = { price: 5n, marketPlace: 'MarketPlace.Native' };
+    const market = marketOn(api);
+
+    const [blue, red, held] = await Promise.all([
+      market.traitListing('pudgypenguins', BLUE),
+      market.traitListing('pudgypenguins', RED),
+      market.heldItems('pudgypenguins'),
+    ]);
+
+    expect(blue).toEqual({
+      trait: BLUE,
+      held: [1n],
+      lowestCompetingAsk: 5n,
+      lowestCompetingAskOnGondi: true,
+    });
+    expect(red).toEqual({ trait: RED, held: [], lowestCompetingAsk: null });
+    expect(held).toEqual([1n, 2n]);
+    expect(api.heldReads).toHaveLength(1);
+    expect(api.traitAskReads).toEqual([
+      {
+        slug: 'pudgypenguins',
+        trait: BLUE,
+        excludeTokenIds: [1n],
+        currencies: [zeroAddress, WETH],
+      },
+    ]);
   });
 });
 
@@ -245,6 +359,22 @@ describe('GondiMarket trait bids', () => {
       true,
     );
     expect(api.heldReads).toEqual([{ slug: 'pudgypenguins', owner: gondi.account.address }]);
+  });
+
+  test("snapshots of a collection's traits taken at once share its reads", async () => {
+    const api = new StubApi(7, 100n);
+    const market = marketOn(api, undefined, 3n);
+    const red = { ...traitScope, trait: { type: 'Background', value: 'Red' } };
+
+    const snapshots = await Promise.all([
+      market.snapshot(traitScope, new Date()),
+      market.snapshot(red, new Date()),
+    ]);
+    await market.snapshot(red, new Date());
+
+    expect(snapshots.map((snapshot) => snapshot.heldInCollection)).toEqual([3, 3]);
+    expect(api.competingReads.filter((filter) => filter.collections)).toHaveLength(2);
+    expect(api.heldReads).toHaveLength(2);
   });
 
   test.each([
@@ -350,14 +480,31 @@ describe('GondiMarket competing bid levels', () => {
   });
   const book = (prices: bigint[]) => prices.map((price, index) => bid(500 + index, 1, { price }));
 
-  test('reads one order for the best bid alone', async () => {
+  test('reads one page for the best bid alone', async () => {
     const api = new StubApi();
     api.competing = book([9n, 8n, 7n]);
 
     const snapshot = await marketOn(api).snapshot(scope, new Date());
 
     expect([snapshot.bestCompetingBid, snapshot.competingBidLevels]).toEqual([9n, [9n]]);
-    expect(api.competingReads.map((filter) => filter.limit)).toEqual([1]);
+    expect(api.competingReads.map((filter) => filter.limit)).toEqual([20]);
+  });
+
+  test.each([
+    ['on the first page', 1],
+    ['filling the first page', 20],
+  ])('skips expired bids the API still reports active, %s', async (_case, expiredCount) => {
+    const api = new StubApi();
+    api.competing = [
+      ...book(Array(expiredCount).fill(9n)).map((order) => ({ ...order, ...EXPIRED })),
+      ...book([7n, 6n]),
+    ];
+
+    const best = await marketOn(api).snapshot(scope, new Date());
+    const levels = await marketOn(api).snapshot(levelsScope(2), new Date());
+
+    expect([best.bestCompetingBid, best.bestCompetingBidOnGondi]).toEqual([7n, true]);
+    expect(levels.competingBidLevels).toEqual([7n, 6n]);
   });
 
   test('pages the book until it holds the levels the scope asks for', async () => {
@@ -414,7 +561,53 @@ describe('GondiMarket bids', () => {
 
     expect(placed.id).toBe('42');
     expect(placed.placedAt.getTime() / 1_000).toBe(Number(madeOrders[0]?.startTime));
+    expect(placed.cancellableFrom?.getTime()).toBe(placed.placedAt.getTime() + 330_000);
     expect(cancelledOrderIds).toEqual([[42]]);
+  });
+});
+
+describe('GondiMarket bid royalties', () => {
+  const placeOn = async (royalties: StubApi['royalties']) => {
+    const madeOrders: { fees: unknown }[] = [];
+    const api = new StubApi();
+    api.royalties = royalties;
+    const market = new GondiMarket(
+      {
+        ...gondi,
+        makeOrder: async (order: { fees: unknown }) => {
+          madeOrders.push(order);
+          return { id: 44n };
+        },
+      } as unknown as Gondi,
+      api as unknown as GondiApi,
+    );
+    await market.snapshot(scope, new Date());
+    await market.placeBid({
+      scope,
+      price: 400_000_000_000_000_000n,
+      quantity: 2,
+      expiration: new Date(Date.now() + 60 * MINUTE),
+    });
+    return madeOrders[0]?.fees;
+  };
+
+  test('pays the required royalty of the collection, per item, out of the bid', async () => {
+    const fees = await placeOn([
+      { beneficiary: '0xa858ddc0445d8131dac4d1de01f834ffcba52ef1', percentage: 5, required: true },
+      { beneficiary: '0x0000000000000000000000000000000000000003', percentage: 1, required: false },
+    ]);
+
+    expect(fees).toEqual([
+      { taker: '0xA858DDc0445d8131daC4d1DE01f834ffcbA52Ef1', amount: 20_000_000_000_000_000n },
+    ]);
+  });
+
+  test('pays no fee where no royalty is required', async () => {
+    const fees = await placeOn([
+      { beneficiary: '0x0000000000000000000000000000000000000003', percentage: 5, required: false },
+    ]);
+
+    expect(fees).toEqual([]);
   });
 });
 
@@ -434,6 +627,43 @@ describe('GondiMarket.listingMarket', () => {
     expect(book.bestCompetingBid).toBe(5n);
     expect(priceApi.competingReads.map((filter) => filter.side).sort()).toEqual(['ASK', 'BID']);
   });
+
+  test('leaves out a cheaper listing reserved for one wallet', async () => {
+    const api = new StubApi();
+    api.reservedAsks = [bid(3, 1, { price: eth('2.2'), isAsk: true })];
+    api.competing = [bid(4, 1, { price: eth('2.32'), isAsk: true })];
+
+    const book = await new GondiMarket(
+      { ...gondi, isApprovedNFTForAll: async () => true } as unknown as Gondi,
+      api as unknown as GondiApi,
+    ).listingMarket('pudgypenguins');
+
+    expect(book.lowestCompetingAsk).toBe(eth('2.32'));
+  });
+
+  test.each([
+    ['a live one behind it', 1, [eth('2')], eth('2')],
+    ['a live one on the next page', 20, [eth('2')], eth('2')],
+    ['no live one', 1, [], null],
+  ])(
+    'leaves out an expired listing the API still reports active: %s',
+    async (_case, expiredCount, livePrices, expected) => {
+      const api = new StubApi();
+      api.competing = [
+        ...Array.from({ length: expiredCount }, (_, index) =>
+          bid(100 + index, 1, { price: eth('1'), isAsk: true, ...EXPIRED }),
+        ),
+        ...livePrices.map((price, index) => bid(200 + index, 1, { price, isAsk: true })),
+      ];
+
+      const book = await new GondiMarket(
+        { ...gondi, isApprovedNFTForAll: async () => true } as unknown as Gondi,
+        api as unknown as GondiApi,
+      ).listingMarket('pudgypenguins');
+
+      expect(book.lowestCompetingAsk).toBe(expected);
+    },
+  );
 });
 
 describe('GondiMarket best price venues', () => {
@@ -470,6 +700,39 @@ describe('GondiMarket.floorHistory', () => {
     await expect(
       marketOn(new StubApi(), new StubApi()).floorHistory('pudgypenguins', [new Date()]),
     ).rejects.toThrow('no floor history');
+  });
+});
+
+describe('GondiMarket top of book', () => {
+  test("takes each side's best live GONDI order, the wallet's own included", async () => {
+    const api = new StubApi();
+    api.reservedAsks = [bid(5, 1, { price: eth('2.45'), isAsk: true })];
+    api.gondiBook = {
+      BID: [bid(1, 1, { price: eth('3'), ...EXPIRED }), bid(2, 1, { price: eth('2.4') })],
+      ASK: [
+        bid(3, 1, { price: eth('2.5'), isAsk: true, ...EXPIRED }),
+        bid(4, 1, { price: eth('2.6'), isAsk: true }),
+      ],
+    };
+
+    expect(await marketOn(api).topOfBook('pudgypenguins')).toEqual({
+      bestBid: eth('2.4'),
+      bestAsk: eth('2.6'),
+    });
+    expect(
+      api.gondiBookReads.map((read) => [read.side, read.marketplaces, read.orderTypes]),
+    ).toEqual([
+      ['BID', ['NATIVE'], ['COLLECTION']],
+      ['ASK', ['NATIVE'], ['SINGLE_NFT']],
+    ]);
+    expect(api.gondiBookReads.every((read) => read.excludeMakers === undefined)).toBe(true);
+  });
+
+  test('has no price on a side without a live GONDI order', async () => {
+    expect(await marketOn(new StubApi()).topOfBook('pudgypenguins')).toEqual({
+      bestBid: null,
+      bestAsk: null,
+    });
   });
 });
 

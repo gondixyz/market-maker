@@ -1,6 +1,6 @@
-import { basisPoints, BPS, percentOf } from './basisPoints';
-import type { ListingSnapshot, OwnListing } from './market';
-import { aboveBy, belowBy } from './reference';
+import { aboveBy, belowBy, BPS, divideUp, percentOf } from './basisPoints';
+import { highestOf } from './extremes';
+import type { ListingMarket, ListingSnapshot, OwnListing, TraitListing } from './market';
 import type { ListingPricingRule, ListingTask } from './task';
 
 const MINIMUM_REFRESH_MARGIN_MS = 2 * 60_000;
@@ -11,7 +11,8 @@ export type ListingWaitReason =
   | 'notOwned'
   | 'notApproved'
   | 'needsOnChainCancel'
-  | 'crossedBook';
+  | 'crossedBook'
+  | 'tradingDisabled';
 
 /**
  * Whether the cheapest other ask sits under the best bid. No real seller stays listed there, as
@@ -24,20 +25,86 @@ export const isCrossed = (ask: bigint | null, bid: bigint | null) =>
 /**
  * What to do with a task's listing this round. Unlike a bid, a listing is never cancelled: that
  * costs a transaction. An older listing a cheaper one replaced stays live, dominated, until it
- * expires. A `needsOnChainCancel` wait carries the cheaper live listing it leaves up.
+ * expires. A `needsOnChainCancel` wait carries the cheaper live listing it leaves up. A
+ * `tradingDisabled` wait carries the price GONDI would not take, which `openSeaListing` lists at.
  */
 export type ListingDecision =
   | { type: 'keep'; listing: OwnListing }
   | { type: 'place'; price: bigint }
-  | { type: 'wait'; reason: ListingWaitReason; listing?: OwnListing }
+  | { type: 'wait'; reason: Exclude<ListingWaitReason, 'tradingDisabled'>; listing?: OwnListing }
+  | { type: 'wait'; reason: 'tradingDisabled'; price: bigint; listing?: undefined }
   | { type: 'halt'; reason: 'filled' };
+
+/**
+ * The market one held item is listed against, and whether its traits price it rather than the
+ * collection's floor (`pricedByTrait`). An item with none of `traitListings`' traits gets the
+ * collection's. One with any of them is priced by its traits: against the trait whose cheapest
+ * other listing is highest, or the collection's floor when that is higher still, since a buyer
+ * after the trait cannot get it cheaper. When none of its traits has another listing, its price is
+ * unknown rather than the collection's floor, so the market has no competing ask and the listing
+ * waits (or asks `maxPrice` with `undercut`) instead of dropping to the floor, which it could not
+ * take back; it still counts as priced by its traits.
+ */
+export const itemListingMarket = (
+  market: ListingMarket,
+  tokenId: bigint,
+  traitListings: TraitListing[],
+): { market: ListingMarket; pricedByTrait: boolean } => {
+  const held = traitListings.filter((listing) => listing.held.includes(tokenId));
+  if (held.length === 0) return { market, pricedByTrait: false };
+  const highest = held
+    .filter((listing) => listing.lowestCompetingAsk !== null)
+    .sort((first, second) =>
+      Number((second.lowestCompetingAsk ?? 0n) - (first.lowestCompetingAsk ?? 0n)),
+    )
+    .at(0);
+  if (!highest)
+    return {
+      market: { ...market, lowestCompetingAsk: null, lowestCompetingAskOnGondi: undefined },
+      pricedByTrait: true,
+    };
+  const traitAsk = highest.lowestCompetingAsk ?? 0n;
+  return market.lowestCompetingAsk !== null && market.lowestCompetingAsk >= traitAsk
+    ? { market, pricedByTrait: false }
+    : {
+        market: {
+          ...market,
+          lowestCompetingAsk: traitAsk,
+          lowestCompetingAskOnGondi: highest.lowestCompetingAskOnGondi,
+        },
+        pricedByTrait: true,
+      };
+};
+
+/** A trait's smoothed cheapest competing listing, `null` before its first, and the held items with it. */
+export type TraitReference = { held: bigint[]; referencePrice: bigint | null };
+
+/**
+ * The smoothed price one held item is held up by: the highest of the collection's and those of the
+ * traits it has, as `itemListingMarket` prices it from the highest of their cheapest listings.
+ * Taking the highest rather than the reference of the trait it is priced from now keeps the guard
+ * when a dip in that trait hands the item's price to another trait or to the collection's floor.
+ */
+export const itemReferencePrice = (
+  collectionReference: bigint | null,
+  tokenId: bigint,
+  traitReferences: TraitReference[],
+): bigint | null =>
+  traitReferences
+    .filter((reference) => reference.held.includes(tokenId))
+    .map((reference) => reference.referencePrice)
+    .reduce(
+      (highest, price) =>
+        price !== null && (highest === null || price > highest) ? price : highest,
+      collectionReference,
+    );
 
 /** What an item cost the wallet, and what a sale of it pays away in royalties and fees. */
 export type ItemCost = { cost: bigint; feeBps: bigint };
 
 /** The prices a listing's safeguards hold it above, beside the market's snapshot. */
 export type ListingBounds = {
-  /** The task's smoothed cheapest competing listing, for its `reference`. */
+  /** The item's smoothed cheapest competing listing (`itemReferencePrice`), for the task's `reference`. */
   referencePrice?: bigint | null;
   /** What the item cost, for `aboveCost`; unset when the fills do not say. */
   itemCost?: ItemCost;
@@ -103,9 +170,8 @@ export const decayedListingPrice = (
  * is paid away, rounded up to the wei.
  */
 export const breakEvenPrice = ({ cost, feeBps }: ItemCost, marginPercent: number) => {
-  const wanted = (cost * (BPS + basisPoints(marginPercent)) + BPS - 1n) / BPS;
   const kept = BPS - feeBps;
-  return kept > 0n ? (wanted * BPS + kept - 1n) / kept : null;
+  return kept > 0n ? divideUp(aboveBy(cost, marginPercent) * BPS, kept) : null;
 };
 
 /**
@@ -131,7 +197,7 @@ const listingFloor = (
   if (task.behindGondi && snapshot.lowestCompetingAskOnGondi && snapshot.lowestCompetingAsk) {
     floors.push(aboveBy(snapshot.lowestCompetingAsk, task.behindGondi.percent));
   }
-  return floors.reduce((highest, floor) => (floor > highest ? floor : highest));
+  return highestOf(floors);
 };
 
 /**
@@ -182,7 +248,8 @@ export const cheapestListing = (listings: OwnListing[]) =>
  * book, or without a price, it places nothing. A lower target lists again at that price, leaving the older listing to
  * expire; a higher target than a live listing waits for the user, since only an on-chain cancel
  * removes the cheaper one. A listing past its expiration is not live, whatever its status says.
- * The input's `ListingBounds` hold the target up for `aboveCost` and `reference`.
+ * On a collection GONDI takes no listings of, it waits with the target price, whatever older
+ * listing is live. The input's `ListingBounds` hold the target up for `aboveCost` and `reference`.
  */
 export const decideListing = ({
   task,
@@ -202,6 +269,7 @@ export const decideListing = ({
   }
   const price = targetListingPrice(task, snapshot, listedSince, now, bounds);
   if (price === null) return { type: 'wait', reason: 'noPrice' };
+  if (snapshot.tradingEnabled === false) return { type: 'wait', reason: 'tradingDisabled', price };
   const live = cheapestListing(snapshot.ownListings.filter((listing) => isLive(listing, now)));
   if (!live || price < live.price) return { type: 'place', price };
   if (price > live.price) return { type: 'wait', reason: 'needsOnChainCancel', listing: live };

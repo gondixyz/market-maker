@@ -1,7 +1,8 @@
 import { formatEther } from 'viem';
 
-import type { CollectionLoss } from './pnl';
-import type { RoundReport, TaskReport } from './runner';
+import type { Fill } from './market';
+import { type CollectionLoss, itemKey } from './pnl';
+import type { CollectionTopOfBook, LiveOrder, RoundReport, TaskReport } from './runner';
 
 type Labels = Record<string, string>;
 
@@ -42,6 +43,16 @@ const perTask = (
   report.tasks.flatMap((task) => {
     const value = select(task);
     return value === undefined ? [] : [{ labels: taskLabels(task), value }];
+  });
+
+/** One sample per collection whose top of book has the side `select` picks, in ETH. */
+const topOfBookSamples = (
+  { topOfBook }: RoundReport,
+  select: (book: CollectionTopOfBook) => bigint | null,
+): Metric['samples'] =>
+  topOfBook.flatMap((book) => {
+    const price = select(book);
+    return price === null ? [] : [{ labels: { collection: book.collection }, value: toEth(price) }];
   });
 
 /** Each collection's loss and caps of `lossLimits.perCollection`, per window, in ETH. */
@@ -148,17 +159,52 @@ const pnlMetrics = ({ pnl }: RoundReport): Metric[] => {
           : [{ labels: { collection: slug }, value: toUsd(unrealized, pnl.ethUsd) }],
       ),
     },
+    {
+      name: 'market_maker_average_cost_eth',
+      help: 'The average price paid for the items bought since lossLimits.since and still held, in ETH; absent with none.',
+      samples: pnl.collections.flatMap(({ slug, averageCost }) =>
+        averageCost === null ? [] : [{ labels: { collection: slug }, value: toEth(averageCost) }],
+      ),
+    },
+    {
+      name: 'market_maker_invested_eth',
+      help: 'What the items bought since lossLimits.since and still held cost, in ETH.',
+      samples: pnl.collections.map(({ slug, invested }) => ({
+        labels: { collection: slug },
+        value: toEth(invested),
+      })),
+    },
   ];
+};
+
+/**
+ * A task's orders with their rank, best price first from 1, among those on the same side, venue
+ * and item. The rank tells a ladder's offers apart with the same few values every round; an order
+ * id would start a new time series on each reprice, thousands a day.
+ */
+const rankedOrders = (orders: LiveOrder[]): { order: LiveOrder; rank: number }[] => {
+  const ranks = new Map<string, number>();
+  const bestFirst = [...orders].sort((first, second) => {
+    const ascending = Number(first.price - second.price);
+    return first.side === 'bid' ? -ascending : ascending;
+  });
+  return bestFirst.map((order) => {
+    const key = `${order.side}#${order.venue}#${order.tokenId ?? ''}`;
+    const rank = (ranks.get(key) ?? 0) + 1;
+    ranks.set(key, rank);
+    return { order, rank };
+  });
 };
 
 const orderMetrics = (report: RoundReport): Metric[] => {
   const orders = report.tasks.flatMap((task) =>
-    task.orders.map((order) => ({
+    rankedOrders(task.orders).map(({ order, rank }) => ({
       labels: {
         ...taskLabels(task),
         side: order.side,
+        venue: order.venue,
         token_id: order.tokenId?.toString() ?? '',
-        order_id: order.id,
+        rank: rank.toString(),
       },
       order,
     })),
@@ -185,8 +231,81 @@ const orderMetrics = (report: RoundReport): Metric[] => {
   ];
 };
 
+type CounterpartyKind = 'new' | 'returning';
+
+/**
+ * Each fill's counterparty as `new`, the first fill with that wallet since `lossLimits.since` on
+ * any collection or side, or `returning`, keyed by the fill; fills with no counterparty are absent.
+ */
+const counterpartyKinds = (fills: Fill[]): Map<Fill, CounterpartyKind> => {
+  const seen = new Set<string>();
+  const kinds = new Map<Fill, CounterpartyKind>();
+  const ordered = [...fills].sort(
+    (first, second) => first.timestamp.getTime() - second.timestamp.getTime(),
+  );
+  for (const fill of ordered) {
+    if (fill.counterparty === undefined) continue;
+    const wallet = fill.counterparty.toLowerCase();
+    kinds.set(fill, seen.has(wallet) ? 'returning' : 'new');
+    seen.add(wallet);
+  }
+  return kinds;
+};
+
+/** How many fills each group of `labels` holds. */
+const countsBy = (labelled: Labels[]): Metric['samples'] => {
+  const counts = new Map<string, { labels: Labels; value: number }>();
+  for (const labels of labelled) {
+    const key = JSON.stringify(labels);
+    const count = counts.get(key) ?? { labels, value: 0 };
+    count.value += 1;
+    counts.set(key, count);
+  }
+  return [...counts.values()];
+};
+
+/** The fills by whether the other wallet was new or returning, per collection, side and marketplace. */
+const counterpartyMetric = (fills: Fill[], kinds: Map<Fill, CounterpartyKind>): Metric => ({
+  name: 'market_maker_counterparty_fills',
+  help: 'Fills since lossLimits.since by whether the other wallet was new (its first fill with the bot) or returning.',
+  samples: countsBy(
+    fills.flatMap((fill) => {
+      const kind = kinds.get(fill);
+      return kind === undefined
+        ? []
+        : [
+            {
+              collection: fill.slug,
+              side: fill.side,
+              marketplace: fill.marketplace ?? '',
+              counterparty: kind,
+            },
+          ];
+    }),
+  ),
+});
+
+/** What identifies a sale among the fills and the P&L's sales: its item and when it sold. */
+const saleKey = (sale: Pick<Fill, 'slug' | 'tokenId' | 'timestamp'>) =>
+  `${itemKey(sale)}@${sale.timestamp.getTime()}`;
+
 const fillMetrics = (report: RoundReport): Metric[] => {
   if (!report.lossLimits) return [];
+  const kinds = counterpartyKinds(report.fills);
+  const labelsOf = (fill: Fill): Labels => ({
+    collection: fill.slug,
+    side: fill.side,
+    token_id: fill.tokenId.toString(),
+    filled_at: fill.timestamp.toISOString(),
+    marketplace: fill.marketplace ?? '',
+    wallet: fill.counterparty?.toLowerCase() ?? '',
+    counterparty: kinds.get(fill) ?? '',
+  });
+  const profits = new Map(report.pnl?.sales.map((sale) => [saleKey(sale), sale]));
+  const sales = report.fills.flatMap((fill) => {
+    const sale = fill.side === 'sell' ? profits.get(saleKey(fill)) : undefined;
+    return sale ? [{ labels: labelsOf(fill), sale }] : [];
+  });
   const totals = new Map<string, { labels: Labels; count: number; volume: bigint }>();
   for (const fill of report.fills) {
     const key = `${fill.slug}#${fill.side}`;
@@ -212,17 +331,20 @@ const fillMetrics = (report: RoundReport): Metric[] => {
     },
     {
       name: 'market_maker_fill_price_eth',
-      help: 'What each of those fills paid, in ETH, before royalties and fees, labelled with when it filled.',
-      samples: report.fills.map((fill) => ({
-        labels: {
-          collection: fill.slug,
-          side: fill.side,
-          token_id: fill.tokenId.toString(),
-          filled_at: fill.timestamp.toISOString(),
-        },
-        value: toEth(fill.price),
-      })),
+      help: 'What each of those fills paid, in ETH, before royalties and fees, labelled with when, where and with which wallet it filled.',
+      samples: report.fills.map((fill) => ({ labels: labelsOf(fill), value: toEth(fill.price) })),
     },
+    {
+      name: 'market_maker_fill_entry_price_eth',
+      help: 'What the wallet paid for the item each sale sold, in ETH, with the labels of its market_maker_fill_price_eth; absent for a buy and for an item not bought since lossLimits.since.',
+      samples: sales.map(({ labels, sale }) => ({ labels, value: toEth(sale.cost) })),
+    },
+    {
+      name: 'market_maker_fill_profit_eth',
+      help: 'What each of those sales made over its entry price, net of royalties and fees, in ETH.',
+      samples: sales.map(({ labels, sale }) => ({ labels, value: toEth(sale.profit) })),
+    },
+    counterpartyMetric(report.fills, kinds),
   ];
 };
 
@@ -317,6 +439,21 @@ const metricsOf = (report: RoundReport): Metric[] => [
     samples: perTask(report, ({ lowestCompetingAsk }) =>
       lowestCompetingAsk === null ? undefined : toEth(lowestCompetingAsk),
     ),
+  },
+  {
+    name: 'market_maker_listing_approved',
+    help: "Whether the marketplace may move the collection's items out of the wallet; 0 keeps every listing of the task waiting.",
+    samples: perTask(report, ({ approved }) => (approved === null ? undefined : Number(approved))),
+  },
+  {
+    name: 'market_maker_gondi_best_bid_eth',
+    help: "The collection's best live collection bid on GONDI, whoever made it, the wallet's included, in WETH.",
+    samples: topOfBookSamples(report, ({ bestBid }) => bestBid),
+  },
+  {
+    name: 'market_maker_gondi_best_ask_eth',
+    help: "The collection's cheapest live listing on GONDI, whoever made it, the wallet's included, in ETH.",
+    samples: topOfBookSamples(report, ({ bestAsk }) => bestAsk),
   },
   ...orderMetrics(report),
   ...lossMetrics(report),

@@ -39,6 +39,7 @@ describe('GondiApi', () => {
                   node: {
                     price: '5590000000000000000',
                     timestamp: '2026-11-02T16:52:23+00:00',
+                    marketPlace: 'MarketPlace.OpenSea',
                     originatedFromAsk: false,
                   },
                 },
@@ -64,11 +65,13 @@ describe('GondiApi', () => {
       {
         price: 5590000000000000000n,
         timestamp: new Date('2026-11-02T16:52:23Z'),
+        marketPlace: 'MarketPlace.OpenSea',
         originatedFromAsk: false,
       },
       {
         price: 5590000000000000000n,
         timestamp: new Date('2026-11-02T16:52:23Z'),
+        marketPlace: 'MarketPlace.OpenSea',
         originatedFromAsk: false,
       },
     ]);
@@ -85,6 +88,7 @@ describe('GondiApi', () => {
     const node = (originatedFromAsk: boolean | null) => ({
       price: '5590000000000000000',
       timestamp: '2026-10-25T16:52:23+00:00',
+      marketPlace: 'MarketPlace.Native',
       originatedFromAsk,
     });
     const post = respond({
@@ -177,15 +181,35 @@ describe('GondiApi', () => {
     expect(body.variables).toMatchObject({ marketplaces: ['NATIVE'] });
   });
 
-  test('reads a collection market with a null floor', async () => {
+  test('sends the taker the filter names', async () => {
+    const post = respond({ data: { result: { edges: [], pageInfo: LAST_PAGE } } });
+    const taker = '0x0000000000000000000000000000000000000000';
+
+    await new GondiApi('https://api.test', post).orders({ side: 'ASK', taker });
+
+    const [, init] = (post as unknown as ReturnType<typeof mock>).mock.calls[0] as [
+      string,
+      RequestInit,
+    ];
+    const body = JSON.parse(init.body as string);
+    expect(body.query).toContain('taker: $taker');
+    expect(body.variables).toMatchObject({ taker });
+  });
+
+  test('reads a collection GONDI takes no orders on, with a null floor', async () => {
     const api = new GondiApi(
       'https://api.test',
       respond({
         data: {
           collection: {
             id: '2173',
+            actionsEnabled: true,
+            tradingEnabled: false,
             seaportConduitKey: '0x00',
-            contractData: { contractAddress: '0xbd3531da5cf5857e7cfaa92426877b022e612cf8' },
+            contractData: {
+              blockchain: 'ethereum',
+              contractAddress: '0xbd3531da5cf5857e7cfaa92426877b022e612cf8',
+            },
             royalties: [],
             statistics: { minAskPrice: null },
           },
@@ -195,9 +219,40 @@ describe('GondiApi', () => {
 
     expect(await api.collectionMarket({ slug: 'pudgypenguins' })).toMatchObject({
       collectionId: 2173,
+      actionsEnabled: false,
+      tradingEnabled: false,
       floorPrice: null,
     });
   });
+
+  test.each(['hyperliquid', 'robinhood', 'a-later-network'])(
+    'refuses a collection on %s, whose orders it would sign for Ethereum',
+    async (blockchain) => {
+      const api = new GondiApi(
+        'https://api.test',
+        respond({
+          data: {
+            collection: {
+              id: '7',
+              actionsEnabled: true,
+              tradingEnabled: true,
+              seaportConduitKey: '0x00',
+              contractData: {
+                blockchain,
+                contractAddress: '0x85f511d936600f06fdc86288a1390dc21e57faf3',
+              },
+              royalties: [],
+              statistics: { minAskPrice: null },
+            },
+          },
+        }),
+      );
+
+      await expect(api.collectionMarket({ slug: 'elsewhere' })).rejects.toThrow(
+        `elsewhere is on ${blockchain}: the market maker trades collections on Ethereum only`,
+      );
+    },
+  );
 
   test('pages through the token ids an owner holds in a collection', async () => {
     const page = (tokenIds: string[], hasNextPage: boolean) =>
@@ -310,6 +365,53 @@ describe('GondiApi', () => {
     });
   });
 
+  describe('traitAsk', () => {
+    const ZOMBIE = { type: 'Eyes', value: 'Zombie' };
+    const CURRENCIES: Address[] = ['0x0000000000000000000000000000000000000000'];
+    const askOf = (edges: object[]) => {
+      const post = respond({ data: { nfts: { edges } } });
+      const api = new GondiApi('https://api.test', post);
+      return {
+        post,
+        ask: api.traitAsk({
+          slug: 'boredapeyachtclub',
+          trait: ZOMBIE,
+          excludeTokenIds: [7n],
+          currencies: CURRENCIES,
+        }),
+      };
+    };
+
+    test("reads the cheapest other wallet's listing with the trait, and asks for it by name", async () => {
+      const listed = (tokenId: string, value: string, marketPlace: string) => ({
+        node: { tokenId, nftPriceSample: { value, order: { marketPlace } } },
+      });
+      const { post, ask } = askOf([
+        listed('7', '9500000000000000000', 'MarketPlace.Native'),
+        listed('8', '9660000000000000000', 'MarketPlace.OpenSea'),
+      ]);
+
+      expect(await ask).toEqual({
+        price: 9_660_000_000_000_000_000n,
+        marketPlace: 'MarketPlace.OpenSea',
+      });
+      const [, init] = (post as unknown as ReturnType<typeof mock>).mock.calls[0] as [
+        string,
+        RequestInit,
+      ];
+      expect(JSON.parse(init.body as string).variables).toEqual({
+        slug: 'boredapeyachtclub',
+        traits: [{ key: 'Eyes', values: ['Zombie'] }],
+        currencyAddresses: CURRENCIES,
+        first: 2,
+      });
+    });
+
+    test('reads no listing when no item with the trait is listed', async () => {
+      expect(await askOf([]).ask).toBeNull();
+    });
+  });
+
   test("reads a collection's traits as type and value", async () => {
     const api = new GondiApi(
       'https://api.test',
@@ -332,6 +434,7 @@ describe('GondiApi', () => {
       currencyAddress: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
       sender: '0x51cc553bc43c6836e6331c3b9650fbd3474f9eb3',
       receiver: '0xe9d93cfb3d9e2b2c9af8a80888a0e93cc4ddb397',
+      marketPlace: 'MarketPlace.Native',
       timestamp: '2026-11-04T20:27:23+00:00',
       nft: { tokenId: '7918', collection: { slug: 'argonauts' } },
     } as const;
@@ -462,7 +565,7 @@ describe('GondiApi', () => {
     const withErrors = new GondiApi('https://api.test', respond({ errors: [{ message: 'boom' }] }));
     const unavailable = new GondiApi('https://api.test', respond({}, 502));
 
-    await expect(withErrors.priceStep(1)).rejects.toThrow('boom');
-    await expect(unavailable.priceStep(1)).rejects.toThrow('GONDI API answered 502');
+    await expect(withErrors.saleFeeBps(1)).rejects.toThrow('boom');
+    await expect(unavailable.saleFeeBps(1)).rejects.toThrow('GONDI API answered 502');
   });
 });

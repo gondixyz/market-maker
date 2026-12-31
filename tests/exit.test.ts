@@ -1,6 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 
-import { decideExit, EXIT_GAS_UNITS, type ExitHoldReason, resalePrice } from '../src/engine/exit';
+import {
+  decideExit,
+  EXIT_GAS_UNITS,
+  type ExitHoldReason,
+  rebuyCeiling,
+  resalePrice,
+  saleCooldowns,
+} from '../src/engine/exit';
+import { flatPriceStep } from '../src/engine/priceStep';
 import { eth, listingTaskJson, tasksFileOf } from './fakeMarket';
 
 const NOW = new Date('2030-01-02T12:00:00Z');
@@ -30,6 +38,8 @@ const decide = (overrides: Partial<Parameters<typeof decideExit>[0]> = {}) =>
     exit,
     minPrice: eth('1.8'),
     position: positionOf(1),
+    pricedByTrait: false,
+    boughtToResell: false,
     offer: offerOf(eth('2.35')),
     gasPrice: 0n,
     pendingTransaction: false,
@@ -55,8 +65,27 @@ describe('bidExit', () => {
 });
 
 describe('decideExit', () => {
-  test('defaults to a 1% stop loss after 6 hours, 2 sales a day, under 30 gwei', () => {
-    expect(exit).toEqual({ afterHours: 6, maxLossPercent: 1, maxPerDay: 2, maxGasGwei: 30 });
+  test('defaults to a 1% stop loss after 6 hours, 2 sales a day, under 30 gwei, an hour’s rebuy cooldown', () => {
+    expect(exit).toEqual({
+      afterHours: 6,
+      maxLossPercent: 1,
+      maxPerDay: 2,
+      maxGasGwei: 30,
+      rebuyCooldownMinutes: 60,
+    });
+  });
+
+  test('holds an item priced by its trait, even when a collection bid pays over its cost', () => {
+    expect(decide().type).toBe('sell');
+    expect(decide({ pricedByTrait: true })).toEqual({ type: 'hold', reason: 'pricedByTrait' });
+  });
+
+  test('reports what the sale brings in once its gas is paid', () => {
+    const gasPrice = 10n * GWEI;
+    expect(decide({ gasPrice })).toMatchObject({
+      type: 'sell',
+      proceeds: eth('2.35') - gasPrice * EXIT_GAS_UNITS,
+    });
   });
 
   test.each([
@@ -135,6 +164,43 @@ describe('decideExit', () => {
   });
 });
 
+describe('minProfit', () => {
+  const withMinProfit = { ...exit, minProfit: { percent: 2, hours: 72 } };
+  const decideWith = (overrides: Partial<Parameters<typeof decideExit>[0]> = {}) =>
+    decide({ exit: withMinProfit, ...overrides });
+
+  test('defaults to 2% over the cost for 72 hours', () => {
+    const [task] = tasksFileOf(
+      [listingTaskJson({ tokenId: undefined, bidExit: { minProfit: {} } })],
+      { lossLimits: LOSS_LIMITS },
+    ).tasks;
+    expect(task).toMatchObject({ bidExit: { minProfit: { percent: 2, hours: 72 } } });
+  });
+
+  test.each([
+    ['pays the margin, at once', { offer: offerOf(eth('2.346')) }, eth('2.346')],
+    [
+      'pays the cost once the hours are over',
+      { offer: offerOf(eth('2.3')), position: positionOf(72) },
+      eth('2.3'),
+    ],
+    [
+      'pays the cost of an item a resale offer bought',
+      { offer: offerOf(eth('2.3')), boughtToResell: true },
+      eth('2.3'),
+    ],
+  ])('sells when the offer %s', (_name, overrides, minProceeds) => {
+    expect(decideWith(overrides)).toMatchObject({ type: 'sell', reason: 'profit', minProceeds });
+  });
+
+  test.each([
+    ['a gain under the margin', { offer: offerOf(eth('2.346') - 1n), position: positionOf(71.9) }],
+    ['a stop loss past afterHours', { offer: offerOf(eth('2.28')), position: positionOf(24) }],
+  ])('holds %s within the hours', (_name, overrides) => {
+    expect(decideWith(overrides)).toEqual({ type: 'hold', reason: 'belowMinProfit' });
+  });
+});
+
 describe('resalePrice', () => {
   const price = (overrides: Partial<Parameters<typeof resalePrice>[0]> = {}) =>
     resalePrice({
@@ -144,7 +210,7 @@ describe('resalePrice', () => {
       marginPercent: 2,
       floorPrice: eth('3'),
       maxPrice: eth('5'),
-      priceStep: eth('0.01'),
+      priceStep: flatPriceStep(eth('0.01')),
       ...overrides,
     });
 
@@ -169,5 +235,49 @@ describe('resalePrice', () => {
     const paid = price({ gasPrice: 20n * GWEI })!;
     const proceeds = eth('2.4') - 20n * GWEI * EXIT_GAS_UNITS;
     expect(proceeds * 100n >= paid * 102n).toBe(true);
+  });
+});
+
+describe('rebuyCeiling', () => {
+  const saleOf = (proceeds: bigint, minutesLeft: number) => ({
+    proceeds,
+    until: new Date(NOW.getTime() + minutesLeft * 60_000),
+  });
+
+  test.each([
+    ['no sale', [], null],
+    ['a sale whose cooldown ran out', [saleOf(eth('0.69'), 0)], null],
+    ['a sale in its cooldown', [saleOf(eth('0.69'), 30)], eth('0.69') - 1n],
+    [
+      'the cheapest of the sales in their cooldown',
+      [saleOf(eth('0.7'), 30), saleOf(eth('0.68'), 10), saleOf(eth('0.6'), -1)],
+      eth('0.68') - 1n,
+    ],
+  ])('after %s', (_name, sales, ceiling) => {
+    expect(rebuyCeiling(sales, NOW)).toBe(ceiling);
+  });
+});
+
+describe('saleCooldowns', () => {
+  const saleAt = (minutesAgo: number) => ({
+    slug: 'pudgypenguins',
+    tokenId: 1n,
+    price: eth('10'),
+    cost: eth('9'),
+    boughtAt: new Date(NOW.getTime() - 2 * HOUR),
+    timestamp: new Date(NOW.getTime() - minutesAgo * 60_000),
+  });
+
+  test.each([
+    ['a sale whose cooldown ran out', [saleAt(61)], []],
+    [
+      'a sale in its cooldown, net of 5% fees and less 2%',
+      [saleAt(30)],
+      [{ proceeds: eth('9.31'), until: new Date(NOW.getTime() + 30 * 60_000) }],
+    ],
+  ])('after %s', (_name, sales, cooldowns) => {
+    expect(saleCooldowns(sales, 500n, { cooldownMinutes: 60, marginPercent: 2 }, NOW)).toEqual(
+      cooldowns,
+    );
   });
 });

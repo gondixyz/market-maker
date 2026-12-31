@@ -1,11 +1,12 @@
 import { basisPoints, BPS } from './basisPoints';
 import { isCrossed, refreshMarginMs } from './listing';
 import type { BidSnapshot, OwnBid } from './market';
-import { ladderPrices } from './pricing';
+import { ladderPrices, offerPrices } from './pricing';
 import type { BidTask } from './task';
 
 export type HaltReason = 'filled' | 'floorMoved';
 export type WaitReason =
+  | 'actionsDisabled'
   | 'noPrice'
   | 'maxItemsHeld'
   | 'maxHeldValue'
@@ -13,7 +14,8 @@ export type WaitReason =
   | 'insufficientAllowance'
   | 'exposureLimit'
   | 'lossLimit'
-  | 'crossedBook';
+  | 'crossedBook'
+  | 'rebuyCooldown';
 
 /**
  * The waits a `resaleBid` offer stands in for: the caps on what the wallet holds, commits or has
@@ -62,7 +64,18 @@ export type ReconcileInput = {
   resalePrice: bigint | null;
   /** The task's smoothed floor, which caps the bid with a `reference`; `null` without one. */
   referencePrice?: bigint | null;
+  /**
+   * The most the task may pay while a `bidExit` sale on its collection is in its cooldown (see
+   * `rebuyCeiling`); `null` or omitted when none is.
+   */
+  rebuyCeiling?: bigint | null;
 };
+
+/** `task` with its `maxPrice` lowered to `rebuyCeiling`, when that is lower. */
+export const rebuyCapped = (task: BidTask, rebuyCeiling: bigint | null = null): BidTask =>
+  rebuyCeiling === null || rebuyCeiling >= task.maxPrice
+    ? task
+    : { ...task, maxPrice: rebuyCeiling };
 
 const floorMoved = (task: BidTask, floor: bigint | null, referenceFloor: bigint | null) => {
   if (task.haltOnFloorMovePercent === undefined || floor === null || !referenceFloor) return false;
@@ -92,16 +105,23 @@ const byNewest = (first: OwnBid, second: OwnBid) =>
   second.id.localeCompare(first.id, 'en', { numeric: true });
 
 /** The bids of `bids` the marketplace takes an off-chain cancel of at `now`. */
-const cancellableAt = (bids: OwnBid[], now: Date) =>
+export const cancellableAt = (bids: OwnBid[], now: Date) =>
   bids.filter((bid) => bid.cancellableFrom === undefined || bid.cancellableFrom <= now);
 
 /** Whether a fill leaves the task bidding, held back by what the wallet holds instead. */
 const keepsBiddingAfterFills = (task: BidTask) =>
   task.maxItems !== undefined || task.maxHeldValue !== undefined;
 
+/** How many more items a trait bid's `maxCollectionItems` leaves room for; `Infinity` without one. */
+const collectionRoom = (task: BidTask, snapshot: BidSnapshot) =>
+  task.kind === 'traitBid' && task.maxCollectionItems !== undefined
+    ? task.maxCollectionItems - snapshot.heldInCollection
+    : Infinity;
+
 /**
  * How many items the task's bid should buy now, before `maxHeldValue`: what is left of `quantity`
- * after its fills, or, when fills do not halt it, `quantity`, at most what `maxItems` still allows.
+ * after its fills, or, when fills do not halt it, `quantity`, at most what `maxItems` and a trait
+ * bid's `maxCollectionItems` still allow.
  */
 const wantedQuantity = (task: BidTask, snapshot: BidSnapshot) => {
   if (!keepsBiddingAfterFills(task)) {
@@ -109,21 +129,23 @@ const wantedQuantity = (task: BidTask, snapshot: BidSnapshot) => {
   }
   return task.maxItems === undefined
     ? task.quantity
-    : Math.min(task.quantity, task.maxItems - snapshot.held);
+    : Math.min(task.quantity, task.maxItems - snapshot.held, collectionRoom(task, snapshot));
 };
 
 /**
- * How many items at `price` fit under `maxHeldValue` beside what the wallet already holds, valued
- * at the floor. `null` when it holds items but there is no floor to value them at.
+ * How many of `quantity` items at `price` fit under the task's `maxHeldValue` beside what the
+ * wallet already holds, valued at the floor; all of them without one. `null` when it holds items
+ * but there is no floor to value them at.
  */
-const valueCappedQuantity = (
-  maxHeldValue: bigint,
+const cappedQuantity = (
+  task: BidTask,
   snapshot: BidSnapshot,
   price: bigint,
   quantity: number,
 ): number | null => {
+  if (task.maxHeldValue === undefined) return quantity;
   if (snapshot.held > 0 && snapshot.floorPrice === null) return null;
-  const room = maxHeldValue - BigInt(snapshot.held) * (snapshot.floorPrice ?? 0n);
+  const room = task.maxHeldValue - BigInt(snapshot.held) * (snapshot.floorPrice ?? 0n);
   if (room <= 0n) return 0;
   return price === 0n ? quantity : Math.min(quantity, Number(room / price));
 };
@@ -168,13 +190,47 @@ const bidDecision = (
 };
 
 /**
+ * What a task at its `maxItems` does with a ladder's `wallItems`: keeps the ladder's lower offers
+ * up, without the top one, each for what is left of `wallItems` past `maxItems` (and of
+ * `quantity`, after `maxHeldValue`), priced and paid for like any bid. `null`, so the task waits on
+ * `maxItemsHeld` as without a wall, when the ladder has no wall, the wallet holds
+ * `maxItems + wallItems` already, there is no lower offer to keep, or the wall cannot be paid for.
+ */
+const wallDecision = (
+  task: BidTask,
+  snapshot: BidSnapshot,
+  referencePrice: bigint | null,
+  exposureAvailable: bigint,
+  activeBids: OwnBid[],
+  now: Date,
+  pollSeconds: number,
+): Decision | null => {
+  const wallItems = task.ladder?.wallItems;
+  if (wallItems === undefined || task.maxItems === undefined) return null;
+  const wanted = Math.min(
+    task.quantity,
+    task.maxItems + wallItems - snapshot.held,
+    collectionRoom(task, snapshot),
+  );
+  const prices = ladderPrices(task, snapshot, referencePrice).slice(1);
+  const price = prices.at(0);
+  if (wanted <= 0 || price === undefined) return null;
+  const quantity = cappedQuantity(task, snapshot, price, wanted);
+  if (quantity === null || quantity <= 0) return null;
+  if (waitReason(price * BigInt(quantity), snapshot, exposureAvailable)) return null;
+  return bidDecision(prices, quantity, activeBids, task, now, pollSeconds);
+};
+
+/**
  * Decides what a task does with its bids this round, from one snapshot. Pure: the runner carries
  * the decision out. Buying the whole `quantity` or a floor move halts the task; with `maxItems` or
  * `maxHeldValue` a fill does not, and the task withdraws its bid only while the wallet holds that
  * many items, or items worth that much at the floor with no room for one more at the bid, and
  * while the loss is at a cap of `lossLimits` for the task's collection (`lossLimitReached`), or while the floor sits
  * under the best competing bid (`crossedBook`), as a dust floor would have it value held items at
- * nothing and cap the bid at nothing; a crossed floor never counts as a floor move. A bid
+ * nothing and cap the bid at nothing; a crossed floor never counts as a floor move. A collection
+ * GONDI has disabled actions on (`actionsDisabled`) is not bid on, on any venue, not even with a
+ * resale offer: GONDI takes no order that could sell the item again. A bid
  * that cannot be priced or paid for is withdrawn rather than left at a stale price; otherwise the
  * task keeps exactly one active bid per `ladderPrices` price (one without a `ladder`) for what it
  * still wants to buy, replaced when either changes or the bid nears expiry. The quantity, balance
@@ -182,7 +238,11 @@ const bidDecision = (
  * marketplace will not cancel yet (`cancellableFrom`) is left up: while one is off the ladder, the
  * task places nothing beside it, and a wait cancels only the bids it can, so a later round
  * withdraws the rest.
- * A halt still names every active bid, since a halted task gets no later round to withdraw them.
+ * A halt does the same, and the runner withdraws what it left up in the rounds after it.
+ * At `maxItems`, a ladder's `wallItems` keeps its lower offers up instead (`wallDecision`); a
+ * `wallOnly` ladder keeps only those lower offers below `maxItems` too (`offerPrices`).
+ * While a `bidExit` sale is in its cooldown, every price is held under `rebuyCeiling`; when that
+ * leaves no price the task would have had without it, it waits on `rebuyCooldown`.
  * With a `resalePrice`, a wait on what the wallet holds, commits or has lost (`RESALE_WAITS`) keeps one offer
  * for one item at that price instead (`resale`), when the wallet's WETH and allowance cover it.
  */
@@ -201,7 +261,7 @@ export const reconcile = (input: ReconcileInput): Decision => {
 };
 
 const reconcileBids = ({
-  task,
+  task: uncapped,
   snapshot,
   now,
   pollSeconds,
@@ -209,29 +269,48 @@ const reconcileBids = ({
   exposureAvailable,
   lossLimitReached,
   referencePrice = null,
+  rebuyCeiling = null,
 }: ReconcileInput): Decision => {
+  const task = rebuyCapped(uncapped, rebuyCeiling);
   const activeBids = snapshot.ownBids.filter((bid) => bid.active);
   const withdrawable = cancellableAt(activeBids, now);
   const wanted = wantedQuantity(task, snapshot);
   if (!keepsBiddingAfterFills(task) && wanted <= 0) {
-    return { type: 'halt', reason: 'filled', cancel: activeBids };
+    return { type: 'halt', reason: 'filled', cancel: withdrawable };
+  }
+  if (snapshot.actionsEnabled === false) {
+    return { type: 'wait', reason: 'actionsDisabled', cancel: withdrawable };
   }
   if (isCrossed(snapshot.floorPrice, snapshot.bestCompetingBid)) {
     return { type: 'wait', reason: 'crossedBook', cancel: withdrawable };
   }
   if (floorMoved(task, snapshot.floorPrice, referenceFloor)) {
-    return { type: 'halt', reason: 'floorMoved', cancel: activeBids };
+    return { type: 'halt', reason: 'floorMoved', cancel: withdrawable };
   }
   if (lossLimitReached) return { type: 'wait', reason: 'lossLimit', cancel: withdrawable };
-  if (wanted <= 0) return { type: 'wait', reason: 'maxItemsHeld', cancel: withdrawable };
-  const prices = ladderPrices(task, snapshot, referencePrice);
+  if (wanted <= 0) {
+    return (
+      wallDecision(
+        task,
+        snapshot,
+        referencePrice,
+        exposureAvailable,
+        activeBids,
+        now,
+        pollSeconds,
+      ) ?? {
+        type: 'wait',
+        reason: 'maxItemsHeld',
+        cancel: withdrawable,
+      }
+    );
+  }
+  const prices = offerPrices(task, snapshot, referencePrice);
   const price = prices.at(0) ?? null;
-  const quantity =
-    price === null || task.maxHeldValue === undefined
-      ? wanted
-      : valueCappedQuantity(task.maxHeldValue, snapshot, price, wanted);
+  const quantity = price === null ? wanted : cappedQuantity(task, snapshot, price, wanted);
   if (price === null || quantity === null) {
-    return { type: 'wait', reason: 'noPrice', cancel: withdrawable };
+    const capped = price === null && offerPrices(uncapped, snapshot, referencePrice).length > 0;
+    return { type: 'wait', reason: capped ? 'rebuyCooldown' : 'noPrice', cancel: withdrawable };
   }
   if (quantity <= 0) return { type: 'wait', reason: 'maxHeldValue', cancel: withdrawable };
   const reason = waitReason(price * BigInt(quantity), snapshot, exposureAvailable);

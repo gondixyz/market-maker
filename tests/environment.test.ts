@@ -21,6 +21,23 @@ describe('chainFrom', () => {
     expect(chain.contracts).toEqual(mainnet.contracts);
   });
 
+  test("takes the fork under the SDK's own local chain id", () => {
+    const environment = { MARKET_MAKER_CHAIN_ID: '1338', MARKET_MAKER_RPC_URL: 'http://x' };
+
+    expect(chainFrom({ ...environment, ANVIL_CHAIN_ID: '1338' }).id).toBe(1338);
+    expect(() => chainFrom(environment)).toThrow('ANVIL_CHAIN_ID');
+  });
+
+  test.each([
+    ['HyperEVM', '999'],
+    ['Robinhood Chain', '4663'],
+    ['a network the SDK does not know', '57073'],
+  ])('refuses %s rather than sign there with Ethereum addresses', (_name, id) => {
+    expect(() =>
+      chainFrom({ MARKET_MAKER_CHAIN_ID: id, MARKET_MAKER_RPC_URL: 'http://x' }),
+    ).toThrow(`chain ${id}: the market maker trades on Ethereum only`);
+  });
+
   test.each([
     ['a fork without an RPC endpoint', { MARKET_MAKER_CHAIN_ID: '31337' }],
     ['a chain id that is not a number', { MARKET_MAKER_CHAIN_ID: 'anvil' }],

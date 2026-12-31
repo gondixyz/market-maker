@@ -88,13 +88,17 @@ and the README's "Download" say how to open them.
   closed bids it has read for the rest of the run instead of paging through them every round; and
   OpenSea lists a new offer only seconds after accepting it, so `OpenSeaMarket` counts an offer
   (or a listing) it posted among the wallet's own until a read shows it, it is cancelled, or two minutes pass. The
-  `Runner` also keeps, in memory, the items it sold into other bids (the holdings index trails a
-  sale), each `bidExit`'s count of sales per UTC day, which a restart starts again, when it first found
+  `Runner` also keeps, in memory, the items it sold into other bids until the holdings index
+  drops them (it trails a sale), what each such sale brought in while its `rebuyCooldownMinutes` last, so a restart lets the
+  collection's bids top it again, each `bidExit`'s count of sales per UTC day, which a restart starts again, when it first found
   each listed item held, where a listing's `decay` starts, so a restart lists at full price again,
-  each task's `reference` moving average, which a restart seeds again from GONDI's floor history, each
-  collection's floor at the start of the loss windows, which a restart reads again, and which
-  `openSeaListing` tasks may still have OpenSea listings to cancel, and which `loanOffer` tasks
-  may still have loan offers to hide.
+  each task's `reference` moving averages, which a restart seeds again from GONDI's floor history (a
+  trait's has none, so it starts at the first price read), each
+  collection's floor at the start of the loss windows, which a restart reads again, the trait floor
+  each item was last valued at, which a restart forgets for the items already sold, and which
+  `openSeaListing` tasks may still have OpenSea listings to cancel, which `loanOffer` tasks
+  may still have loan offers to hide, and which bids are `resaleBid` offers, so after a restart one
+  whose price has moved counts against `exposureLimit` instead of `resaleLimit` until it is cancelled.
 - **Decisions are pure.** New behavior goes into `reconcile` or `pricing` with a table-style test,
   and the runner only carries decisions out.
 - **Amounts are `bigint` wei.** The tasks file takes ETH strings and parses them once, at load.
@@ -131,4 +135,6 @@ and the README's "Download" say how to open them.
 - **Desktop-only packages are `devDependencies`.** Electron, React and Vite are bundled into `out/`
   at build time, so nothing the CLI runs depends on them.
 - **Mainnet unless told otherwise.** `MARKET_MAKER_CHAIN_ID` selects a local fork; with no new
-  variable set, the bot must keep targeting mainnet.
+  variable set, the bot must keep targeting mainnet. Every other network is refused, by chain id in
+  `chainFrom` and by collection in `GondiApi.collectionMarket`, since the bot's currencies, swaps and
+  Seaport conduits are Ethereum's.

@@ -9,27 +9,37 @@ import type {
   PriceApi,
   StatPoint,
 } from './api';
-import { WETH } from './market';
+import { marketplaceOf, requiredRoyaltyBps, WETH } from './market';
 
 export const REPLAY_STEP_MS = 15 * 60_000;
 const DAY_MS = 86_400_000;
+/** What OpenSea takes of a sale before royalties, in basis points: its standard fee. */
+const OPENSEA_PLATFORM_FEE_BPS = 100n;
 const FLOORS_PER_QUERY = 48;
 const REPLAY_MAKER: Address = '0x000000000000000000000000000000000000dEaD';
 
 /** The market at one moment: the floor and the best bid, `null` when there was none. */
 export type PriceSample = { at: Date; floorPrice: bigint | null; bestBid: bigint | null };
 
-/** A sale of one of the collection's items: `tookAsk` when a buyer took a listing, else a bid. */
-export type RecordedSale = { at: Date; price: bigint; tookAsk: boolean };
+/**
+ * A sale of one of the collection's items: `tookAsk` when a buyer took a listing, else a bid, and
+ * the `marketplace` it happened on, lowercase (`gondi`, `opensea`, ...), unset in a history recorded
+ * before it was.
+ */
+export type RecordedSale = { at: Date; price: bigint; tookAsk: boolean; marketplace?: string };
 
 /**
- * A recorded collection. `priceStep`, `saleFeeBps` and `sales` are what a backtest needs on top of
- * a replay; a history recorded before they were has them at `0n`, `0n` and none.
+ * A recorded collection. `saleFeeBps`, GONDI's fee before royalties, `openSeaFeeBps`, OpenSea's with
+ * its required royalties, and `sales` are what a backtest needs on top of a replay; a history
+ * recorded before they were has them at `0n`, OpenSea's standard fee and none.
  */
-export type ReplayCollection = Omit<CollectionMarket, 'floorPrice'> & {
+export type ReplayCollection = Omit<
+  CollectionMarket,
+  'floorPrice' | 'actionsEnabled' | 'tradingEnabled'
+> & {
   samples: PriceSample[];
-  priceStep: bigint;
   saleFeeBps: bigint;
+  openSeaFeeBps: bigint;
   sales: RecordedSale[];
 };
 
@@ -63,10 +73,17 @@ const priceHistory = z.object({
         .array(z.object({ at: date, floorPrice: wei, bestBid: wei }))
         .nonempty()
         .transform((samples) => samples.sort((first, second) => +first.at - +second.at)),
-      priceStep: integer.default(0n),
       saleFeeBps: integer.default(0n),
+      openSeaFeeBps: integer.default(OPENSEA_PLATFORM_FEE_BPS),
       sales: z
-        .array(z.object({ at: date, price: integer, tookAsk: z.boolean() }))
+        .array(
+          z.object({
+            at: date,
+            price: integer,
+            tookAsk: z.boolean(),
+            marketplace: z.string().optional(),
+          }),
+        )
         .default([])
         .transform((sales) => sales.sort((first, second) => +first.at - +second.at)),
     }),
@@ -148,24 +165,29 @@ const recordSales = async (api: GondiApi, collectionId: number, from: Date, to: 
       at: sale.timestamp,
       price: sale.price,
       tookAsk: sale.originatedFromAsk,
+      marketplace: marketplaceOf(sale.marketPlace),
     }),
   );
 
 /**
  * Records the last `days` of `api`'s market for every collection of `slugs`: the floor and best bid
  * every 15 minutes, every sale, what else the bot reads off a collection (its id, contract,
- * conduit, royalties, bid price step and sale fee) and ETH's USD price as of now, which a replay
- * holds for the whole run.
+ * conduit, royalties, bid price step and sale fees) and ETH's USD price as of now, which a replay
+ * holds for the whole run. `readOpenSeaFeeBps` reads what OpenSea takes of a sale of a contract's
+ * items, which needs an OpenSea key; without it, OpenSea's fee is estimated as its standard one plus
+ * the royalties GONDI requires, which is low where only OpenSea enforces them.
  */
 export const recordPriceHistory = async ({
   api,
   slugs,
   days,
+  readOpenSeaFeeBps,
   now = new Date(),
 }: {
   api: GondiApi;
   slugs: string[];
   days: number;
+  readOpenSeaFeeBps?: (contract: Address) => Promise<bigint>;
   now?: Date;
 }): Promise<PriceHistory> => {
   const to = new Date(Math.floor(+now / REPLAY_STEP_MS) * REPLAY_STEP_MS);
@@ -179,8 +201,10 @@ export const recordPriceHistory = async ({
       seaportConduitKey: market.seaportConduitKey,
       royalties: market.royalties,
       samples: await recordSamples(api, slug, from, to),
-      priceStep: await api.priceStep(market.collectionId),
       saleFeeBps: await api.saleFeeBps(market.collectionId),
+      openSeaFeeBps: readOpenSeaFeeBps
+        ? await readOpenSeaFeeBps(market.contractAddress)
+        : OPENSEA_PLATFORM_FEE_BPS + requiredRoyaltyBps(market.royalties),
       sales: await recordSales(api, market.collectionId, from, to),
     };
   }
@@ -227,6 +251,8 @@ export class PriceReplay implements PriceApi {
       collectionId: collection.collectionId,
       contractAddress: collection.contractAddress,
       seaportConduitKey: collection.seaportConduitKey,
+      actionsEnabled: true,
+      tradingEnabled: true,
       royalties: collection.royalties,
       floorPrice: sample.floorPrice,
     };
@@ -240,7 +266,10 @@ export class PriceReplay implements PriceApi {
     const isAsk = filter.side === 'ASK';
     const price = isAsk ? sample?.floorPrice : sample?.bestBid;
     return {
-      orders: collection && sample && price != null ? [replayOrder(collection, sample, isAsk)] : [],
+      orders:
+        collection && sample && price != null
+          ? [replayOrder(collection, sample, isAsk, this.now())]
+          : [],
       nextCursor: null,
     };
   }
@@ -259,11 +288,15 @@ export class PriceReplay implements PriceApi {
   }
 }
 
-/** The sample's floor as a listing (`isAsk`) or its best bid as a collection bid. */
+/**
+ * The sample's floor as a listing (`isAsk`) or its best bid as a collection bid. It expires a day
+ * after `now`, the wall clock rather than the replay's, since the bot skips expired orders by it.
+ */
 const replayOrder = (
   collection: ReplayCollection,
   sample: PriceSample,
   isAsk: boolean,
+  now: Date,
 ): ApiOrder => ({
   __typename: isAsk ? 'SingleNFTOrder' : 'CollectionOrder',
   id: +sample.at / REPLAY_STEP_MS,
@@ -273,7 +306,7 @@ const replayOrder = (
   isAsk,
   status: 'OrderStatus.Active',
   startTime: sample.at,
-  expiration: new Date(+sample.at + DAY_MS),
+  expiration: new Date(+now + DAY_MS),
   executions: 0,
   maxExecutions: 1,
   cancelsOffChain: true,

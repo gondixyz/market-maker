@@ -19,8 +19,13 @@ import {
 const NOW = new Date('2026-11-05T12:07:00Z');
 const MARKET = {
   id: '7',
+  actionsEnabled: true,
+  tradingEnabled: true,
   seaportConduitKey: '0x00',
-  contractData: { contractAddress: '0xbc4ca0eda7647a8ab7c2061c2e118a18a936f13d' },
+  contractData: {
+    blockchain: 'ethereum',
+    contractAddress: '0xbc4ca0eda7647a8ab7c2061c2e118a18a936f13d',
+  },
   royalties: [
     { beneficiary: '0xa858ddc0445d8131dac4d1de01f834ffcba52ef1', percentage: 2.5, required: true },
   ],
@@ -35,7 +40,6 @@ const fakeApi = (bidDays = ['2026-11-04', '2026-11-05']) => {
     queries.push(query);
     const respond = (data: object) => new Response(JSON.stringify({ data }));
     if (query.includes('query collectionMarket')) return respond({ collection: MARKET });
-    if (query.includes('query priceStep')) return respond({ steps: { wethStep: '1000' } });
     if (query.includes('query saleFees')) return respond({ fees: [{ bps: '50' }] });
     if (query.includes('query collectionSales'))
       return respond({
@@ -45,6 +49,7 @@ const fakeApi = (bidDays = ['2026-11-04', '2026-11-05']) => {
               node: {
                 price: '21',
                 timestamp: '2026-11-05T09:00:00+00:00',
+                marketPlace: 'MarketPlace.Native',
                 originatedFromAsk: true,
               },
             },
@@ -93,8 +98,8 @@ const history = (): PriceHistory => ({
         { at: new Date('2026-11-04T00:15:00Z'), floorPrice: 12n, bestBid: null },
         { at: new Date('2026-11-04T00:30:00Z'), floorPrice: 14n, bestBid: 13n },
       ],
-      priceStep: 0n,
       saleFeeBps: 0n,
+      openSeaFeeBps: 100n,
       sales: [],
     },
   },
@@ -124,9 +129,16 @@ describe('recordPriceHistory', () => {
       contractAddress: MARKET.contractData.contractAddress as never,
       seaportConduitKey: '0x00',
       royalties: MARKET.royalties as never,
-      priceStep: 1000n,
       saleFeeBps: 50n,
-      sales: [{ at: new Date('2026-11-05T09:00:00Z'), price: 21n, tookAsk: true }],
+      openSeaFeeBps: 350n,
+      sales: [
+        {
+          at: new Date('2026-11-05T09:00:00Z'),
+          price: 21n,
+          tookAsk: true,
+          marketplace: 'gondi',
+        },
+      ],
     });
     expect(recorded.ethUsdPrice).toBe(3200.5);
     expect(queries.filter((query) => query.includes('floorPriceAt'))).toHaveLength(3);
@@ -148,6 +160,20 @@ describe('recordPriceHistory', () => {
     const { samples } = recorded.collections.boredapeyachtclub!;
     expect(samples[0]!.bestBid).toBe(firstBid === null ? null : parseEther(String(firstBid)));
     expect(samples.at(-1)!.bestBid).toBe(parseEther(String(lastBid)));
+  });
+
+  test("records OpenSea's own fee when it can read it", async () => {
+    const { api } = fakeApi();
+
+    const recorded = await recordPriceHistory({
+      api,
+      slugs: ['boredapeyachtclub'],
+      days: 1,
+      readOpenSeaFeeBps: async () => 600n,
+      now: NOW,
+    });
+
+    expect(recorded.collections.boredapeyachtclub!.openSeaFeeBps).toBe(600n);
   });
 
   test('round-trips through its JSON file', async () => {
@@ -200,6 +226,16 @@ describe('PriceReplay', () => {
     expect(bids.orders.map((order) => [order.price, order.currencyAddress])).toEqual([[13n, WETH]]);
     expect(asks.orders.map((order) => [order.price, order.isAsk])).toEqual([[14n, true]]);
     expect(unknown.orders).toEqual([]);
+  });
+
+  test('serves orders that are live on the wall clock, days into a replay', async () => {
+    const now = at(7 * 24 * 60);
+    const { orders } = await new PriceReplay(history(), 1, now).orders({
+      side: 'ASK',
+      collections: [7],
+    });
+
+    expect(orders.map((order) => order.expiration > now())).toEqual([true]);
   });
 
   test('holds ETH at the recorded USD price', async () => {

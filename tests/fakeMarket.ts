@@ -16,17 +16,23 @@ import type {
   OwnListing,
   OwnLoanOffer,
   SaleTerms,
+  TopOfBook,
+  Trait,
+  TraitListing,
 } from '../src/engine/market';
+import { flatPriceStep, openSeaListingStep } from '../src/engine/priceStep';
 import { type BidTask, type ListingTask, parseTasksFile } from '../src/engine/task';
 
 export const eth = (amount: string) => parseEther(amount);
 
 export const snapshotOf = (overrides: Partial<BidSnapshot> = {}): BidSnapshot => ({
   floorPrice: eth('10'),
+  collectionFloorPrice: eth('10'),
   bestCompetingBid: eth('8'),
-  priceStep: eth('0.01'),
+  priceStep: flatPriceStep(eth('0.01')),
   ownBids: [],
   held: 0,
+  heldInCollection: 0,
   balance: eth('100'),
   allowance: eth('100'),
   ...overrides,
@@ -99,11 +105,16 @@ export const taskOf = (overrides: object = {}): BidTask => {
   return task;
 };
 
+/** What a bid on `scope` fills with, as a key: its collection, and its trait for a trait bid. */
+const targetOf = (scope: BidScope) =>
+  scope.kind === 'trait' ? `${scope.slug}#${scope.trait.type}#${scope.trait.value}` : scope.slug;
+
 /**
  * An in-memory market: bids and listings placed land in the wallet's own orders and, like
- * `GondiMarket`, a cancelled bid stays among its collection's own bids, inactive, only when it
+ * `GondiMarket`, a cancelled bid stays among its target's own bids, inactive, only when it
  * bought something; the competing book is whatever the test sets. A snapshot only sees the own
- * bids of its collection, and those a test pushes to `ownBids` itself count for every collection.
+ * bids of its target (the collection, or one of its traits), and those a test pushes to `ownBids`
+ * itself count for every target.
  */
 export class FakeMarket implements Market {
   readonly account = '0x0000000000000000000000000000000000000001' as const;
@@ -111,6 +122,8 @@ export class FakeMarket implements Market {
   ownBids: OwnBid[] = [];
   placed: { scope: BidScope; price: bigint; quantity: number; expiration: Date }[] = [];
   snapshotScopes: BidScope[] = [];
+  /** The `collectionFloorPrice` of the collections named here; the others have `market`'s. */
+  collectionFloors: Record<string, bigint> = {};
   cancelled: string[] = [];
   listingBook: ListingMarket = {
     lowestCompetingAsk: eth('10'),
@@ -122,6 +135,8 @@ export class FakeMarket implements Market {
   ownListings: (OwnListing & { tokenId: bigint })[] = [];
   /** The items of the collection the wallet holds; a listing's item counts as held while listed here. */
   heldTokenIds: bigint[] = [3950n];
+  /** What `traitListing` reads for each trait; a trait left out has no holders and no listing. */
+  traitListings: TraitListing[] = [];
   /** Items whose reads fail. */
   failingTokenIds: bigint[] = [];
   placedListings: { scope: ListingScope; price: bigint; expiration: Date }[] = [];
@@ -149,9 +164,11 @@ export class FakeMarket implements Market {
   exitSales: ExitSale[] = [];
   /** Makes every sale into an offer fail, as a reverted transaction would. */
   failExit = false;
-  readonly priceStep = eth('0.0001');
+  readonly priceStep = openSeaListingStep;
   /** The wallet's listings on the mirror venue; a cancelled one leaves. */
   mirrors: MirrorListing[] = [];
+  /** What a sale on the mirror venue pays away, in basis points. */
+  mirrorFee = 0n;
   /** Every listing placed on the mirror venue, in order. */
   placedMirrors: { scope: ListingScope; price: bigint; expiration: Date }[] = [];
   /** The id of every mirror listing cancelled, in order. */
@@ -159,7 +176,7 @@ export class FakeMarket implements Market {
   /** Makes every read of the mirror venue's listings fail. */
   failMirrors = false;
   private nextId = 100;
-  private readonly collectionOfBid = new Map<string, string>();
+  private readonly targetOfBid = new Map<string, string>();
 
   async fills(since: Date) {
     if (this.failFills) throw new Error('API unavailable');
@@ -175,6 +192,15 @@ export class FakeMarket implements Market {
 
   async ethUsdPrice() {
     return this.ethUsd;
+  }
+
+  /** Each collection's top of book; a collection left out fails its read. */
+  topOfBooks: Record<string, TopOfBook> = {};
+
+  async topOfBook(slug: string) {
+    const book = this.topOfBooks[slug];
+    if (!book) throw new Error(`no top of book for ${slug}`);
+    return book;
   }
 
   /** The floor every timestamp of `floorHistory` had; unset makes it throw, as a price replay does. */
@@ -221,6 +247,10 @@ export class FakeMarket implements Market {
     return this.mirrors.map((mirror) => ({ ...mirror }));
   }
 
+  async mirrorFeeBps() {
+    return this.mirrorFee;
+  }
+
   async placeMirrorListing(listing: { scope: ListingScope; price: bigint; expiration: Date }) {
     this.placedMirrors.push(listing);
     const placed = {
@@ -246,9 +276,13 @@ export class FakeMarket implements Market {
       throw new Error('API unavailable');
     }
     const ownBids = this.ownBids.filter(
-      (bid) => (this.collectionOfBid.get(bid.id) ?? scope.slug) === scope.slug,
+      (bid) => (this.targetOfBid.get(bid.id) ?? targetOf(scope)) === targetOf(scope),
     );
-    return { ...this.market, ownBids: ownBids.map((bid) => ({ ...bid })) };
+    return {
+      ...this.market,
+      collectionFloorPrice: this.collectionFloors[scope.slug] ?? this.market.collectionFloorPrice,
+      ownBids: ownBids.map((bid) => ({ ...bid })),
+    };
   }
 
   async placeBid(bid: { scope: BidScope; price: bigint; quantity: number; expiration: Date }) {
@@ -263,7 +297,7 @@ export class FakeMarket implements Market {
       maxExecutions: bid.quantity,
     });
     this.ownBids.push(placed);
-    this.collectionOfBid.set(placed.id, bid.scope.slug);
+    this.targetOfBid.set(placed.id, targetOf(bid.scope));
     return placed;
   }
 
@@ -278,6 +312,13 @@ export class FakeMarket implements Market {
     }
     this.listingMarketReads++;
     return { ...this.listingBook };
+  }
+
+  async traitListing(_slug: string, trait: Trait): Promise<TraitListing> {
+    const listing = this.traitListings.find(
+      (candidate) => candidate.trait.type === trait.type && candidate.trait.value === trait.value,
+    );
+    return listing ?? { trait, held: [], lowestCompetingAsk: null };
   }
 
   async itemListing(scope: ListingScope) {
