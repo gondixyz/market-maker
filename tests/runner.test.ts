@@ -1164,6 +1164,38 @@ describe('Runner with an OpenSea listing', () => {
     expect(openSea.cancelledMirrors).toEqual([]);
   });
 
+  test('lists on OpenSea alone while GONDI takes no listings of the collection', async () => {
+    const gondi = new FakeMarket();
+    const openSea = new FakeMarket();
+    gondi.heldTokenIds = [1n];
+    gondi.listingBook = { ...gondi.listingBook, tradingEnabled: false };
+    const runner = venueRunnerFor(gondi, openSea, [mirrored()]);
+    await runner.round();
+
+    await runner.round();
+
+    expect(gondi.placedListings).toEqual([]);
+    expect(openSea.placedMirrors.map(({ price }) => price)).toEqual([eth('10.29')]);
+    expect(openSea.cancelledMirrors).toEqual([]);
+    expect(runner.states().get('pudgy-all')).toEqual({
+      status: 'listingInventory',
+      items: [{ tokenId: 1n, state: { status: 'waiting', reason: 'tradingDisabled' } }],
+    });
+  });
+
+  test('keeps the OpenSea listing when GONDI stops taking listings', async () => {
+    const gondi = new FakeMarket();
+    const openSea = new FakeMarket();
+    gondi.heldTokenIds = [1n];
+    const runner = venueRunnerFor(gondi, openSea, [mirrored()]);
+    await runner.round();
+    gondi.listingBook = { ...gondi.listingBook, tradingEnabled: false };
+
+    await runner.round();
+
+    expect([openSea.placedMirrors.length, openSea.cancelledMirrors]).toEqual([1, []]);
+  });
+
   test('follows a cheaper GONDI listing and cancels the older OpenSea one', async () => {
     const gondi = new FakeMarket();
     const openSea = new FakeMarket();

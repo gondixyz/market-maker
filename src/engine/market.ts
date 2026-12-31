@@ -110,6 +110,8 @@ export type ListingMarket = {
   bestCompetingBid: bigint | null;
   /** Whether the marketplace may move the collection's items out of the wallet. */
   approved: boolean;
+  /** Whether GONDI takes listings of the collection; unset when the market cannot tell. */
+  tradingEnabled?: boolean;
 };
 
 /** The item's side of a listing decision. */

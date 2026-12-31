@@ -26,7 +26,10 @@ export type RecordedSale = { at: Date; price: bigint; tookAsk: boolean };
  * A recorded collection. `saleFeeBps` and `sales` are what a backtest needs on top of a replay; a
  * history recorded before they were has them at `0n` and none.
  */
-export type ReplayCollection = Omit<CollectionMarket, 'floorPrice' | 'actionsEnabled'> & {
+export type ReplayCollection = Omit<
+  CollectionMarket,
+  'floorPrice' | 'actionsEnabled' | 'tradingEnabled'
+> & {
   samples: PriceSample[];
   saleFeeBps: bigint;
   sales: RecordedSale[];
@@ -225,6 +228,7 @@ export class PriceReplay implements PriceApi {
       contractAddress: collection.contractAddress,
       seaportConduitKey: collection.seaportConduitKey,
       actionsEnabled: true,
+      tradingEnabled: true,
       royalties: collection.royalties,
       floorPrice: sample.floorPrice,
     };

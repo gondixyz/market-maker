@@ -166,6 +166,19 @@ describe('decideListing', () => {
     expect(decide({ snapshot })).toEqual({ type: 'place', price: eth('9.49') });
   });
 
+  test('waits with its price, over a live cheaper listing, when GONDI takes no listings', () => {
+    const snapshot = listingSnapshotOf({
+      tradingEnabled: false,
+      ownListings: [listingOf({ price: eth('9.5') })],
+    });
+
+    expect(decide({ snapshot })).toEqual({
+      type: 'wait',
+      reason: 'tradingDisabled',
+      price: eth('9.99'),
+    });
+  });
+
   test('waits for an on-chain cancel rather than list above a live cheaper listing', () => {
     const snapshot = listingSnapshotOf({
       lowestCompetingAsk: eth('11'),

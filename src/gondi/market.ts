@@ -570,6 +570,7 @@ export class GondiMarket implements Market, LoanVenue {
       lowestCompetingAskOnGondi: lowestAsk?.marketPlace === NATIVE_MARKETPLACE,
       bestCompetingBid,
       approved,
+      tradingEnabled: market.tradingEnabled,
     };
   }
 

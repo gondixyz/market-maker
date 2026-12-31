@@ -11,7 +11,8 @@ export type ListingWaitReason =
   | 'notOwned'
   | 'notApproved'
   | 'needsOnChainCancel'
-  | 'crossedBook';
+  | 'crossedBook'
+  | 'tradingDisabled';
 
 /**
  * Whether the cheapest other ask sits under the best bid. No real seller stays listed there, as
@@ -24,12 +25,14 @@ export const isCrossed = (ask: bigint | null, bid: bigint | null) =>
 /**
  * What to do with a task's listing this round. Unlike a bid, a listing is never cancelled: that
  * costs a transaction. An older listing a cheaper one replaced stays live, dominated, until it
- * expires. A `needsOnChainCancel` wait carries the cheaper live listing it leaves up.
+ * expires. A `needsOnChainCancel` wait carries the cheaper live listing it leaves up. A
+ * `tradingDisabled` wait carries the price GONDI would not take, which `openSeaListing` lists at.
  */
 export type ListingDecision =
   | { type: 'keep'; listing: OwnListing }
   | { type: 'place'; price: bigint }
-  | { type: 'wait'; reason: ListingWaitReason; listing?: OwnListing }
+  | { type: 'wait'; reason: Exclude<ListingWaitReason, 'tradingDisabled'>; listing?: OwnListing }
+  | { type: 'wait'; reason: 'tradingDisabled'; price: bigint; listing?: undefined }
   | { type: 'halt'; reason: 'filled' };
 
 /**
@@ -245,7 +248,8 @@ export const cheapestListing = (listings: OwnListing[]) =>
  * book, or without a price, it places nothing. A lower target lists again at that price, leaving the older listing to
  * expire; a higher target than a live listing waits for the user, since only an on-chain cancel
  * removes the cheaper one. A listing past its expiration is not live, whatever its status says.
- * The input's `ListingBounds` hold the target up for `aboveCost` and `reference`.
+ * On a collection GONDI takes no listings of, it waits with the target price, whatever older
+ * listing is live. The input's `ListingBounds` hold the target up for `aboveCost` and `reference`.
  */
 export const decideListing = ({
   task,
@@ -265,6 +269,7 @@ export const decideListing = ({
   }
   const price = targetListingPrice(task, snapshot, listedSince, now, bounds);
   if (price === null) return { type: 'wait', reason: 'noPrice' };
+  if (snapshot.tradingEnabled === false) return { type: 'wait', reason: 'tradingDisabled', price };
   const live = cheapestListing(snapshot.ownListings.filter((listing) => isLive(listing, now)));
   if (!live || price < live.price) return { type: 'place', price };
   if (price > live.price) return { type: 'wait', reason: 'needsOnChainCancel', listing: live };

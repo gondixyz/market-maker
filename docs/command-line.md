@@ -842,6 +842,11 @@ GONDI and on OpenSea, withdraws its bids and waits with the reason `actionsDisab
 again once they are enabled. Listing tasks keep running, so the items the wallet already holds stay
 for sale, with their `openSeaListing` copies on OpenSea.
 
+GONDI can also stop taking every order on a collection, listings included, when nobody could fill
+them there. Its bid tasks then wait the same way, and its listing tasks place nothing on GONDI and
+wait with the reason `tradingDisabled`. With `openSeaListing`, an item stays listed on OpenSea
+alone, at the price its GONDI listing would have had plus the usual markup.
+
 ## How it decides
 
 Each round, every task reads one snapshot of its market (floor, best competing bid, its own bids,
