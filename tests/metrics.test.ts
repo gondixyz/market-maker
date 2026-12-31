@@ -45,7 +45,7 @@ describe('metricsText', () => {
       `market_maker_task_status{${labels},kind="collectionBid",status="bidding",reason=""} 1`,
     );
     expect(lines).toContain(
-      `market_maker_order_price_eth{${labels},side="bid",venue="gondi",token_id="",order_id="100"} 8.01`,
+      `market_maker_order_price_eth{${labels},side="bid",venue="gondi",token_id="",rank="1"} 8.01`,
     );
     expect(lines).toContain(`market_maker_bid_commitment_eth{${labels}} 8.01`);
     expect(lines).toContain(`market_maker_held_items{${labels}} 2`);
@@ -117,7 +117,7 @@ describe('metricsText', () => {
     const lines = linesOf(metricsText(await reportOf([listingTaskJson()])));
 
     expect(lines).toContain(
-      'market_maker_order_price_eth{task="pudgy-3950",collection="pudgypenguins",side="listing",venue="gondi",token_id="3950",order_id="100"} 9.99',
+      'market_maker_order_price_eth{task="pudgy-3950",collection="pudgypenguins",side="listing",venue="gondi",token_id="3950",rank="1"} 9.99',
     );
     expect(lines.some((line) => line.startsWith('market_maker_held_items'))).toBe(false);
   });
@@ -147,7 +147,7 @@ describe('metricsText', () => {
     const lines = linesOf(metricsText(await reportOf([bidTask])));
 
     const labels = 'task="pudgy-bid",collection="pudgypenguins"';
-    const order = `${labels},side="bid",venue="gondi",token_id="",order_id="100"`;
+    const order = `${labels},side="bid",venue="gondi",token_id="",rank="1"`;
     expect(lines).toContain(`market_maker_best_competing_bid_eth{${labels}} 8`);
     expect(lines).toContain(`market_maker_order_price_eth{${order}} 8.01`);
     expect(lines).toContain(`market_maker_order_remaining{${order}} 1`);
@@ -158,17 +158,33 @@ describe('metricsText', () => {
     ).toBe(true);
   });
 
-  test('reports each offer of a ladder as its own series', async () => {
+  test('reports each offer of a ladder as its own series, ranked best first', async () => {
     const ladder = { ...bidTask, ladder: { offers: 3, spacing: '0.5' } };
     const lines = linesOf(metricsText(await reportOf([ladder])));
 
     const order =
       'task="pudgy-bid",collection="pudgypenguins",side="bid",venue="gondi",token_id=""';
     expect(lines.filter((line) => line.startsWith('market_maker_order_price_eth'))).toEqual([
-      `market_maker_order_price_eth{${order},order_id="100"} 8.01`,
-      `market_maker_order_price_eth{${order},order_id="101"} 7.5`,
-      `market_maker_order_price_eth{${order},order_id="102"} 7`,
+      `market_maker_order_price_eth{${order},rank="1"} 8.01`,
+      `market_maker_order_price_eth{${order},rank="2"} 7.5`,
+      `market_maker_order_price_eth{${order},rank="3"} 7`,
     ]);
+  });
+
+  test('keeps the series of a repriced order', async () => {
+    const report = await reportOf([{ ...bidTask, ladder: { offers: 3, spacing: '0.5' } }]);
+    const seriesOf = (text: string) =>
+      linesOf(text)
+        .filter((line) => line.startsWith('market_maker_order_'))
+        .map((line) => line.slice(0, line.lastIndexOf(' ')));
+    const [task] = report.tasks;
+    const repriced = task.orders
+      .map((order) => ({ ...order, id: `${order.id}-repriced`, price: order.price + 1n }))
+      .reverse();
+
+    expect(seriesOf(metricsText({ ...report, tasks: [{ ...task, orders: repriced }] }))).toEqual(
+      seriesOf(metricsText(report)),
+    );
   });
 
   test("reports the book beside the wallet's live listing", async () => {
@@ -177,7 +193,7 @@ describe('metricsText', () => {
     const labels = 'task="pudgy-3950",collection="pudgypenguins"';
     expect(lines).toContain(`market_maker_lowest_competing_ask_eth{${labels}} 10`);
     expect(lines).toContain(
-      `market_maker_order_remaining{${labels},side="listing",venue="gondi",token_id="3950",order_id="100"} 1`,
+      `market_maker_order_remaining{${labels},side="listing",venue="gondi",token_id="3950",rank="1"} 1`,
     );
   });
 

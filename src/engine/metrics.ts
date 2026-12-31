@@ -2,7 +2,7 @@ import { formatEther } from 'viem';
 
 import type { Fill } from './market';
 import type { CollectionLoss } from './pnl';
-import type { CollectionTopOfBook, RoundReport, TaskReport } from './runner';
+import type { CollectionTopOfBook, LiveOrder, RoundReport, TaskReport } from './runner';
 
 type Labels = Record<string, string>;
 
@@ -162,15 +162,34 @@ const pnlMetrics = ({ pnl }: RoundReport): Metric[] => {
   ];
 };
 
+/**
+ * A task's orders with their rank, best price first from 1, among those on the same side, venue
+ * and item. The rank tells a ladder's offers apart with the same few values every round; an order
+ * id would start a new time series on each reprice, thousands a day.
+ */
+const rankedOrders = (orders: LiveOrder[]): { order: LiveOrder; rank: number }[] => {
+  const ranks = new Map<string, number>();
+  const bestFirst = [...orders].sort((first, second) => {
+    const ascending = Number(first.price - second.price);
+    return first.side === 'bid' ? -ascending : ascending;
+  });
+  return bestFirst.map((order) => {
+    const key = `${order.side}#${order.venue}#${order.tokenId ?? ''}`;
+    const rank = (ranks.get(key) ?? 0) + 1;
+    ranks.set(key, rank);
+    return { order, rank };
+  });
+};
+
 const orderMetrics = (report: RoundReport): Metric[] => {
   const orders = report.tasks.flatMap((task) =>
-    task.orders.map((order) => ({
+    rankedOrders(task.orders).map(({ order, rank }) => ({
       labels: {
         ...taskLabels(task),
         side: order.side,
         venue: order.venue,
         token_id: order.tokenId?.toString() ?? '',
-        order_id: order.id,
+        rank: rank.toString(),
       },
       order,
     })),
