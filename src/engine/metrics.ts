@@ -390,6 +390,11 @@ const metricsOf = (report: RoundReport): Metric[] => [
     ),
   },
   {
+    name: 'market_maker_listing_approved',
+    help: "Whether the marketplace may move the collection's items out of the wallet; 0 keeps every listing of the task waiting.",
+    samples: perTask(report, ({ approved }) => (approved === null ? undefined : Number(approved))),
+  },
+  {
     name: 'market_maker_gondi_best_bid_eth',
     help: "The collection's best live collection bid on GONDI, whoever made it, the wallet's included, in WETH.",
     samples: topOfBookSamples(report, ({ bestBid }) => bestBid),

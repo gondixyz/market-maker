@@ -425,6 +425,17 @@ describe('OpenSeaMarket listings', () => {
     );
   });
 
+  test('counts only the required fees of a listing', async () => {
+    const { market } = marketWith({
+      'collections/boredapeyachtclub': {
+        ...COLLECTION,
+        fees: [...COLLECTION.fees, { fee: 7.5, recipient: OTHER, required: true }],
+      },
+    });
+
+    expect(await market.mirrorFeeBps('boredapeyachtclub')).toBe(850n);
+  });
+
   test('counts a listing it posted until OpenSea shows it, and cancels it with a signature', async () => {
     const { market, requests } = marketWith({
       'orders/ethereum/seaport/listings': {},

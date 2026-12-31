@@ -24,6 +24,7 @@ import type {
   LoanBook,
   Market,
   MirrorListing,
+  MirrorVenue,
   OwnBid,
   OwnListing,
   SaleTerms,
@@ -32,7 +33,7 @@ import type {
   TraitListing,
   Venue,
 } from './market';
-import { decideMirror } from './mirror';
+import { decideMirror, type MirrorFees } from './mirror';
 import {
   carriedCollections,
   type ClosedSale,
@@ -129,6 +130,11 @@ type TaskRun<RunTask extends Task = Task> = {
   /** The book as the task's latest read saw it, the wallet's own orders excluded; `null` before. */
   bestCompetingBid: bigint | null;
   lowestCompetingAsk: bigint | null;
+  /**
+   * Whether the marketplace may move the collection's items, as a listing task last read it; `null`
+   * before a read and for a bid.
+   */
+  approved: boolean | null;
   /**
    * The top price the task's latest bid snapshot priced its offers at, whether or not a cap kept
    * them down; `null` before one or when it could not be priced.
@@ -227,6 +233,9 @@ type RunnerEvents = {
 
 /** The best other wallet's bid on a collection and the gas price, as a round reads them. */
 type ExitOfferRead = { offer: ExitOffer | null; gasPrice: bigint };
+
+/** What an `openSeaListing` reads once a round: the wallet's OpenSea listings and `decideMirror`'s fees. */
+type MirrorBook = { listings: MirrorListing[]; fees: MirrorFees | null };
 
 /** What a `bidExit` reads once a round, before deciding on each held item. */
 type ExitMarket = ExitOfferRead & { pendingTransaction: boolean };
@@ -456,7 +465,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private positions: Position[] = [];
   /** The sales of items the wallet bought that the fills read so far, for `rebuyAfterSale`. */
   private sales: ClosedSale[] = [];
-  /** Each collection's sale terms as the latest loss measure read them, for `rebuyAfterSale`. */
+  /**
+   * Each collection's sale terms as the latest loss measure read them, for `rebuyAfterSale` and
+   * `coverFees`.
+   */
   private readonly saleTermsRead = new Map<string, SaleTerms>();
   /**
    * How many sales into offers each task tried, by task id and UTC day, failed ones included so a
@@ -529,6 +541,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       held: null,
       bestCompetingBid: null,
       lowestCompetingAsk: null,
+      approved: null,
       targetPrice: null,
       orders: [],
     }));
@@ -1122,6 +1135,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const listingMarket = await this.market.listingMarket(scope.slug);
     const itemListing = await this.market.itemListing(scope, this.startedAt);
     run.lowestCompetingAsk = listingMarket.lowestCompetingAsk;
+    run.approved = listingMarket.approved;
     const snapshot = { ...listingMarket, ...itemListing };
     const now = this.now();
     const decision = decideListing({
@@ -1159,6 +1173,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       tokenIds.map((tokenId) => this.market.itemListing({ slug, tokenId }, this.startedAt)),
     );
     run.lowestCompetingAsk = listingMarket.lowestCompetingAsk;
+    run.approved = listingMarket.approved;
     const collectionReference = await this.listingReferenceOf(run.task, listingMarket);
     const traitReferences = await Promise.all(
       traitListings.map(async ({ trait, held, lowestCompetingAsk }) => ({
@@ -1351,17 +1366,22 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   /**
-   * With `openSeaListing` and an OpenSea key, the wallet's OpenSea listings of the collection, read
-   * once for the round, and noted in `mirrored`; `undefined` otherwise, or when the read fails, which is reported as
-   * `mirror` and leaves the OpenSea listings as they are this round.
+   * With `openSeaListing` and an OpenSea key, the wallet's OpenSea listings of the collection, noted
+   * in `mirrored`, and the fees `coverFees` evens out, read once for the round; `undefined`
+   * otherwise, or when a read fails, which is reported as `mirror` and leaves the OpenSea listings
+   * as they are this round.
    */
-  private async readMirrors(task: ListingTask): Promise<MirrorListing[] | undefined> {
-    if (!task.openSeaListing || !this.market.mirror) return undefined;
+  private async readMirrors(task: ListingTask): Promise<MirrorBook | undefined> {
+    const mirror = this.market.mirror;
+    if (!task.openSeaListing || !mirror) return undefined;
     try {
-      const mirrors = await this.market.mirror.mirrorListings(task.collection);
-      if (mirrors.length > 0) this.mirrored.add(task.id);
+      const listings = await mirror.mirrorListings(task.collection);
+      if (listings.length > 0) this.mirrored.add(task.id);
       else this.mirrored.delete(task.id);
-      return mirrors;
+      const fees = task.openSeaListing.coverFees
+        ? await this.mirrorFees(mirror, task.collection)
+        : null;
+      return { listings, fees };
     } catch (error) {
       this.emit('mirror', {
         status: 'failed',
@@ -1373,6 +1393,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
     }
   }
 
+  /** What a sale pays on GONDI, as the loss measure read it when it did, and on `mirror`. */
+  private async mirrorFees(mirror: MirrorVenue, slug: string): Promise<MirrorFees> {
+    const terms = this.saleTermsRead.get(slug) ?? (await this.market.saleTerms(slug));
+    return { gondiBps: terms.feeBps, mirrorBps: await mirror.mirrorFeeBps(slug) };
+  }
+
   /**
    * Carries out `decideMirror` for every item the round listed or that has an OpenSea listing,
    * cancelling before placing; an item whose GONDI read failed is left as it is. `gondiListings`
@@ -1381,7 +1407,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
    */
   private async mirrorItems(
     task: ListingTask,
-    mirrors: MirrorListing[],
+    { listings: mirrors, fees }: MirrorBook,
     gondiListings: Map<bigint, OwnListing[]>,
     unread: Set<bigint>,
   ) {
@@ -1394,6 +1420,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       const now = this.now();
       const decision = decideMirror({
         markupPercent,
+        fees,
         gondiListings: gondiListings.get(tokenId) ?? [],
         mirrors: mirrors.filter((item) => item.tokenId === tokenId),
         priceStep: mirror.priceStep,

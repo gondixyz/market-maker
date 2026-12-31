@@ -1039,6 +1039,22 @@ describe('Runner with an OpenSea listing', () => {
     ]);
   });
 
+  test.each([
+    ['covers what OpenSea takes over GONDI when it is over the markup', {}, 50n, eth('10.87')],
+    ['keeps to the markup when GONDI takes the royalty too', {}, 850n, eth('10.29')],
+    ['keeps to the markup without coverFees', { coverFees: false }, 50n, eth('10.29')],
+  ])('%s', async (_name, openSeaListing, feeBps, expected) => {
+    const gondi = new FakeMarket();
+    gondi.terms.set('pudgypenguins', { floorPrice: eth('10'), feeBps });
+    const openSea = new FakeMarket();
+    openSea.mirrorFee = 850n;
+    gondi.heldTokenIds = [1n];
+
+    await venueRunnerFor(gondi, openSea, [mirrored(openSeaListing)]).round();
+
+    expect(openSea.placedMirrors.map(({ price }) => price)).toEqual([expected]);
+  });
+
   test('keeps the OpenSea listing while the GONDI one stands', async () => {
     const gondi = new FakeMarket();
     const openSea = new FakeMarket();

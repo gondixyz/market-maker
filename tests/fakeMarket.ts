@@ -163,6 +163,8 @@ export class FakeMarket implements Market {
   readonly priceStep = openSeaListingStep;
   /** The wallet's listings on the mirror venue; a cancelled one leaves. */
   mirrors: MirrorListing[] = [];
+  /** What a sale on the mirror venue pays away, in basis points. */
+  mirrorFee = 0n;
   /** Every listing placed on the mirror venue, in order. */
   placedMirrors: { scope: ListingScope; price: bigint; expiration: Date }[] = [];
   /** The id of every mirror listing cancelled, in order. */
@@ -239,6 +241,10 @@ export class FakeMarket implements Market {
   async mirrorListings() {
     if (this.failMirrors) throw new Error('OpenSea unavailable');
     return this.mirrors.map((mirror) => ({ ...mirror }));
+  }
+
+  async mirrorFeeBps() {
+    return this.mirrorFee;
   }
 
   async placeMirrorListing(listing: { scope: ListingScope; price: bigint; expiration: Date }) {
