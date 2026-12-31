@@ -435,8 +435,8 @@ moves half way to a new price every `halfLifeHours` (default 24), and holds the 
 The average is seeded when the task first runs from the collection's floor over three half-lives,
 read hourly from GONDI's price history, so a restart picks it up where it was. A trait's average,
 for a trait bid or a listing's `traits`, and a price replay, which have no history, start at the
-first price a round reads instead, so a restart during a dip in a trait starts that average at the
-dip.
+first price a round reads instead (for `traits`, once the wallet holds an item with it), so a
+restart during a dip in a trait starts that average at the dip.
 
 ### Sitting behind GONDI
 
@@ -527,8 +527,9 @@ a stop loss in practice fires only once bidding has stopped (halted, or `lossLim
 into an offer above the bot's own price. It never sells under the listing's
 `minPrice`, more than one item a round, more than `maxPerDay` (default 2) times a UTC day (a failed
 try counts too, so a sale that keeps reverting cannot spend gas all day), while gas costs more than
-`maxGasGwei` (default 30), or while the wallet has a transaction unmined. What an item cost and when
-it was bought come from the fills `lossLimits` reads, so `bidExit` needs `lossLimits`; an item
+`maxGasGwei` (default 30), or while the wallet has a transaction unmined. Nor does it sell an item
+listed at the price of one of the task's `traits`, worth more than a collection bid pays. What an
+item cost and when it was bought come from the fills `lossLimits` reads, so `bidExit` needs `lossLimits`; an item
 bought before its `since` is only listed. Before sending, the bot estimates the sale's gas again and
 sends nothing when the most its gas could cost would leave less than the decision allowed; a sale
 OpenSea builds is also checked to be the one asked for (one item of the collection, for WETH, paid
@@ -700,7 +701,13 @@ the trait whose cheapest is highest. An item without them, and a trait listed un
 collection's floor, leave the collection's floor. When none of the item's traits has another
 listing, its price is unknown rather than the collection's floor: the listing waits (`noPrice`),
 or asks `maxPrice` with `undercut`, and a live listing stays as it is, since a lower one could not
-be taken back. `minPrice` and `maxPrice` still bound the price.
+be taken back. `minPrice` and `maxPrice` still bound the price, though a `reference` can lift it over
+`maxPrice`. Only the traits of items the wallet holds are read, so a long list costs little until the
+bot buys one. `bidExit` leaves an item priced by a trait alone: a collection bid pays the same for
+any item, so the item waits for a buyer of the trait.
+
+Name traits that sell often and have several listings. An item is priced from the highest of its
+traits' cheapest listings, so one overpriced listing of a rarely listed trait would price it out.
 
 The trait is looked up by name on every round, so a typo fails the task (`unknown trait
 Background: Blu`) while the other tasks run. A trait bid takes one trait; trait offers on OpenSea

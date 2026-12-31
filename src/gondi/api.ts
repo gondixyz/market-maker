@@ -101,11 +101,11 @@ const HELD_NFTS_QUERY = `query heldNfts($slug: String!, $owner: Address!, $after
 }`;
 
 const TRAIT_ASK_QUERY = `query traitAsk($slug: String!, $traits: [TraitKeyValueOptionsInput!],
-  $excludeOwners: [Address!], $currencyAddresses: [Address!]) {
-  nfts: listNfts(slugs: [$slug], traits: $traits, ownersFilter: { excludeOwners: $excludeOwners },
+  $currencyAddresses: [Address!], $first: Int) {
+  nfts: listNfts(slugs: [$slug], traits: $traits,
     withAsksConfig: { withPrice: true, currencyAddresses: $currencyAddresses },
-    sortBy: [{ field: PRICE, order: ASC, currencyAddresses: $currencyAddresses }], first: 1) {
-    edges { node { nftPriceSample(currencyAddresses: $currencyAddresses) {
+    sortBy: [{ field: PRICE, order: ASC, currencyAddresses: $currencyAddresses }], first: $first) {
+    edges { node { tokenId nftPriceSample(currencyAddresses: $currencyAddresses) {
       value order { marketPlace } } } }
   }
 }`;
@@ -208,6 +208,7 @@ const traitAskResult = z.object({
     edges: z.array(
       z.object({
         node: z.object({
+          tokenId: amount,
           nftPriceSample: z
             .object({ value: amount, order: z.object({ marketPlace: z.string() }) })
             .nullable(),
@@ -510,38 +511,40 @@ export class GondiApi {
   }
 
   /**
-   * The cheapest listing, in `currencies`, of an item of the collection with `trait` that
-   * `excludeOwner` does not hold, or `null` when none is listed.
+   * The cheapest listing, in `currencies`, of an item of the collection with `trait`
+   * other than `excludeTokenIds`, or `null` when none is listed.
    *
    * IMPLEMENTATION NOTE: `listOrdersV2(traitIds:)` lists only trait bids, not the asks of the items
    * with the trait, so this reads the items instead: `listNfts(slugs, traits: [{ key, values }])`
-   * keeps the items with the trait, `ownersFilter.excludeOwners` drops the wallet's own,
-   * `withAsksConfig.withPrice` keeps the listed ones, and `sortBy: PRICE ASC` with the same
+   * keeps the items with the trait, `withAsksConfig.withPrice` keeps the listed ones, and `sortBy: PRICE ASC` with the same
    * `currencyAddresses` puts the cheapest first. Its `nftPriceSample(currencyAddresses)` is that
    * item's cheapest listing: `value` in wei, and `order.marketPlace` as `MarketPlace.<Name>`. The
    * schema is `listNfts` in the SDK's `src/generated/graphql/lending-schema.graphql`
-   * (https://github.com/gondixyz/gondi-js).
+   * (https://github.com/gondixyz/gondi-js). The excluded items are dropped here, from a page long
+   * enough to hold them all and one more: with `ownersFilter.excludeOwners` the same query ran past
+   * the API's 5 s limit on every trait tried, against 0.3 s without it (production, 2026-12-22).
    */
   async traitAsk({
     slug,
     trait,
-    excludeOwner,
+    excludeTokenIds,
     currencies,
   }: {
     slug: string;
     trait: Trait;
-    excludeOwner: Address;
+    excludeTokenIds: bigint[];
     currencies: Address[];
   }): Promise<TraitAsk | null> {
     const { nfts } = traitAskResult.parse(
       await this.query(TRAIT_ASK_QUERY, {
         slug,
         traits: [{ key: trait.type, values: [trait.value] }],
-        excludeOwners: [excludeOwner],
         currencyAddresses: currencies,
+        first: excludeTokenIds.length + 1,
       }),
     );
-    const sample = nfts.edges.at(0)?.node.nftPriceSample;
+    const sample = nfts.edges.find(({ node }) => !excludeTokenIds.includes(node.tokenId))?.node
+      .nftPriceSample;
     return sample ? { price: sample.value, marketPlace: sample.order.marketPlace } : null;
   }
 

@@ -38,6 +38,7 @@ const decide = (overrides: Partial<Parameters<typeof decideExit>[0]> = {}) =>
     exit,
     minPrice: eth('1.8'),
     position: positionOf(1),
+    pricedByTrait: false,
     offer: offerOf(eth('2.35')),
     gasPrice: 0n,
     pendingTransaction: false,
@@ -71,6 +72,11 @@ describe('decideExit', () => {
       maxGasGwei: 30,
       rebuyCooldownMinutes: 60,
     });
+  });
+
+  test('holds an item priced by its trait, even when a collection bid pays over its cost', () => {
+    expect(decide().type).toBe('sell');
+    expect(decide({ pricedByTrait: true })).toEqual({ type: 'hold', reason: 'pricedByTrait' });
   });
 
   test('reports what the sale brings in once its gas is paid', () => {

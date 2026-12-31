@@ -1451,6 +1451,19 @@ describe('Runner with a bid exit', () => {
     return market;
   };
 
+  test('lists an item worth more for its trait, and sells the rest into the offer', async () => {
+    const market = marketHolding([1n, 2n]);
+    const gold = { type: 'Skin', value: 'Gold' };
+    market.traitListings = [{ trait: gold, held: [1n], lowestCompetingAsk: eth('11') }];
+
+    await runnerFor(market, [{ ...exitTask(), traits: [gold] }], LOSS_LIMITS).round();
+
+    expect(market.exitSales.map(({ scope }) => scope.tokenId)).toEqual([2n]);
+    expect(market.placedListings.map(({ scope, price }) => [scope.tokenId, price])).toEqual([
+      [1n, eth('10.99')],
+    ]);
+  });
+
   test('sells a held item into the offer over its cost instead of listing it, once', async () => {
     const market = marketHolding([1n]);
     const runner = runnerFor(market, [exitTask()], LOSS_LIMITS);
