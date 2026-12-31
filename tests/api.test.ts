@@ -202,7 +202,10 @@ describe('GondiApi', () => {
             actionsEnabled: true,
             tradingEnabled: false,
             seaportConduitKey: '0x00',
-            contractData: { contractAddress: '0xbd3531da5cf5857e7cfaa92426877b022e612cf8' },
+            contractData: {
+              blockchain: 'ethereum',
+              contractAddress: '0xbd3531da5cf5857e7cfaa92426877b022e612cf8',
+            },
             royalties: [],
             statistics: { minAskPrice: null },
           },
@@ -217,6 +220,35 @@ describe('GondiApi', () => {
       floorPrice: null,
     });
   });
+
+  test.each(['hyperliquid', 'robinhood', 'a-later-network'])(
+    'refuses a collection on %s, whose orders it would sign for Ethereum',
+    async (blockchain) => {
+      const api = new GondiApi(
+        'https://api.test',
+        respond({
+          data: {
+            collection: {
+              id: '7',
+              actionsEnabled: true,
+              tradingEnabled: true,
+              seaportConduitKey: '0x00',
+              contractData: {
+                blockchain,
+                contractAddress: '0x85f511d936600f06fdc86288a1390dc21e57faf3',
+              },
+              royalties: [],
+              statistics: { minAskPrice: null },
+            },
+          },
+        }),
+      );
+
+      await expect(api.collectionMarket({ slug: 'elsewhere' })).rejects.toThrow(
+        `elsewhere is on ${blockchain}: the market maker trades collections on Ethereum only`,
+      );
+    },
+  );
 
   test('pages through the token ids an owner holds in a collection', async () => {
     const page = (tokenIds: string[], hasNextPage: boolean) =>

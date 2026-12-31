@@ -26,6 +26,8 @@ and stops when a bid fills or the floor moves.
 - 🔐 **Non-custodial**: your key stays on your machine, encrypted by the system's secure storage.
   Bids are signed and cancelled off-chain, for free; only approvals send a transaction, and only
   when you confirm them.
+- ⛓️ **Ethereum only**: it trades collections on Ethereum, and refuses those on any other network,
+  such as HyperEVM or Robinhood Chain.
 - 🖥️ **Desktop app** for macOS and Windows, and a command line for servers, covered by the
   [command line guide](docs/command-line.md).
 

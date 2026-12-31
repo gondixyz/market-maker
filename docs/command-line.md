@@ -68,7 +68,9 @@ example Anvil's `anvil --fork-url <rpc>`) and a GONDI API serving that fork:
 | `GONDI_URL`             | The API the `gondi` SDK signs in to and publishes and cancels orders through.     |
 | `GONDI_API_URL`         | The lending GraphQL endpoint market data is read from (`<api>/lending/graphql`).  |
 
-The `gondi` SDK knows one local chain id, `ANVIL_CHAIN_ID` (`31337` unless set), and reads that
+The bot trades on Ethereum only, so it refuses any other network's chain id, such as HyperEVM's or
+Robinhood Chain's, and a task whose collection is on another network fails with a message that names
+it. The `gondi` SDK knows one local chain id, `ANVIL_CHAIN_ID` (`31337` unless set), and reads that
 chain's GONDI contract addresses from `GONDI_*` variables (see the SDK). WETH, Seaport and its
 conduits keep their mainnet addresses on a mainnet fork.
 

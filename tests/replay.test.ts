@@ -22,7 +22,10 @@ const MARKET = {
   actionsEnabled: true,
   tradingEnabled: true,
   seaportConduitKey: '0x00',
-  contractData: { contractAddress: '0xbc4ca0eda7647a8ab7c2061c2e118a18a936f13d' },
+  contractData: {
+    blockchain: 'ethereum',
+    contractAddress: '0xbc4ca0eda7647a8ab7c2061c2e118a18a936f13d',
+  },
   royalties: [
     { beneficiary: '0xa858ddc0445d8131dac4d1de01f834ffcba52ef1', percentage: 2.5, required: true },
   ],

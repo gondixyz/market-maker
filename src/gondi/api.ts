@@ -86,7 +86,7 @@ const ORDERS_QUERY = `query orders($side: OrderSide, $collectionIds: [Int!], $tr
 
 const COLLECTION_MARKET_QUERY = `query collectionMarket($slug: String!, $currencyAddresses: [Address!]) {
   collection: getCollectionBySlug(slug: $slug) {
-    id actionsEnabled tradingEnabled seaportConduitKey contractData { contractAddress }
+    id actionsEnabled tradingEnabled seaportConduitKey contractData { blockchain contractAddress }
     royalties { beneficiary percentage required }
     statistics {
       minAskPrice(currencyAddresses: $currencyAddresses) { amount }
@@ -192,7 +192,7 @@ const collectionMarketResult = z.object({
       actionsEnabled: z.boolean(),
       tradingEnabled: z.boolean(),
       seaportConduitKey: z.string().transform((value) => value as Hex),
-      contractData: z.object({ contractAddress: address }),
+      contractData: z.object({ blockchain: z.string(), contractAddress: address }),
       royalties: z.array(
         z.object({ beneficiary: address, percentage: z.number(), required: z.boolean() }),
       ),
@@ -422,7 +422,8 @@ export class GondiApi {
 
   /**
    * What pricing and placing an order on a collection needs, looked up by slug (the lookup the API
-   * answers fastest). Throws for an unknown slug.
+   * answers fastest). Throws for an unknown slug, and for a collection on another chain than
+   * Ethereum, the one the bot signs for (`contractData.blockchain` names it, such as `robinhood`).
    */
   async collectionMarket({
     slug,
@@ -435,9 +436,14 @@ export class GondiApi {
       await this.query(COLLECTION_MARKET_QUERY, { slug, currencyAddresses: currencies }),
     );
     if (!collection) throw new Error(`invalid collection ${slug}`);
+    const { blockchain, contractAddress } = collection.contractData;
+    if (blockchain !== 'ethereum')
+      throw new Error(
+        `${slug} is on ${blockchain}: the market maker trades collections on Ethereum only`,
+      );
     return {
       collectionId: collection.id,
-      contractAddress: collection.contractData.contractAddress,
+      contractAddress,
       seaportConduitKey: collection.seaportConduitKey,
       actionsEnabled: collection.actionsEnabled && collection.tradingEnabled,
       tradingEnabled: collection.tradingEnabled,
