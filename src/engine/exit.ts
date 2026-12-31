@@ -25,6 +25,7 @@ export type ExitHoldReason =
   | 'gasTooHigh'
   | 'belowMinPrice'
   | 'ownBidHigher'
+  | 'belowMinProfit'
   | 'belowCost'
   | 'stillBidding'
   | 'lossTooLarge';
@@ -44,13 +45,19 @@ export type ExitDecision =
 const stopLossFloor = (cost: bigint, maxLossPercent: number) =>
   cost - percentOf(cost, maxLossPercent);
 
+/** The least that is `cost` plus `percent` of it, rounded up to the wei. */
+const profitFloor = (cost: bigint, percent: number) =>
+  (cost * (BPS + basisPoints(percent)) + BPS - 1n) / BPS;
+
 /**
  * Whether to sell a held item into the best collection bid of GONDI and OpenSea this round, and the least the sale must
  * pay once its gas is paid (`minProceeds`). The proceeds are the offer's `netPrice` minus the gas
  * `EXIT_GAS_UNITS` would cost now. It sells when the proceeds are at least what the item cost
  * (`profit`), or, once the item has been held `afterHours`, when they lose at most
- * `maxLossPercent` of it (`stopLoss`). Never under the listing task's `minPrice`, never more than
- * `maxPerDay` items a UTC day, never above `maxGasGwei`, and never while a transaction of the
+ * `maxLossPercent` of it (`stopLoss`). With `minProfit`, an item held less than its `hours` sells
+ * only when the proceeds are `percent` over the cost (`belowMinProfit`), unless a `resaleBid` offer
+ * bought it (`boughtToResell`), as that offer already priced its margin in. Never under the listing
+ * task's `minPrice`, never more than `maxPerDay` items a UTC day, never above `maxGasGwei`, and never while a transaction of the
  * wallet's is unmined. A collection bid pays the same for any item, so an item listed at the price
  * of one of its traits (`pricedByTrait`) is held for a buyer of the trait. An item with no buy in
  * the ledger has no known cost, so it is held. It also holds while the wallet's own bid on the
@@ -64,6 +71,7 @@ export const decideExit = ({
   minPrice,
   position,
   pricedByTrait,
+  boughtToResell,
   offer,
   gasPrice,
   pendingTransaction,
@@ -76,6 +84,8 @@ export const decideExit = ({
   minPrice: bigint;
   position: Position | undefined;
   pricedByTrait: boolean;
+  /** Whether a `resaleBid` offer bought the item, to sell it again at once. */
+  boughtToResell: boolean;
   offer: ExitOffer | null;
   gasPrice: bigint;
   pendingTransaction: boolean;
@@ -100,11 +110,17 @@ export const decideExit = ({
   if (proceeds < minPrice) return { type: 'hold', reason: 'belowMinPrice' };
   if (ownTopBid !== null && ownTopBid >= proceeds) return { type: 'hold', reason: 'ownBidHigher' };
   const atLeast = (floor: bigint) => (floor > minPrice ? floor : minPrice);
-  if (proceeds >= position.cost) {
-    return { type: 'sell', offer, proceeds, minProceeds: atLeast(position.cost), reason: 'profit' };
+  const heldMs = now.getTime() - position.boughtAt.getTime();
+  const profitWanted =
+    exit.minProfit && !boughtToResell && heldMs < exit.minProfit.hours * HOUR_MS
+      ? profitFloor(position.cost, exit.minProfit.percent)
+      : position.cost;
+  if (proceeds >= profitWanted) {
+    return { type: 'sell', offer, proceeds, minProceeds: atLeast(profitWanted), reason: 'profit' };
   }
+  if (profitWanted > position.cost) return { type: 'hold', reason: 'belowMinProfit' };
   if (!bidsFull) return { type: 'hold', reason: 'stillBidding' };
-  if (now.getTime() - position.boughtAt.getTime() < exit.afterHours * HOUR_MS) {
+  if (heldMs < exit.afterHours * HOUR_MS) {
     return { type: 'hold', reason: 'belowCost' };
   }
   const floor = stopLossFloor(position.cost, exit.maxLossPercent);

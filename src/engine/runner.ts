@@ -507,9 +507,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * as that task's snapshot counts it, when it did: that task holding more since means the offer
    * filled and its item is not sold yet, so no task on the collection puts another one up. Dropped
    * once that task bids as usual; in memory only, so after a restart only the `maxItems` check
-   * stands in for it.
+   * stands in for it. `since` is when the offer went up: an item bought from then on is the one it
+   * bought.
    */
-  private readonly resaleHeldAt = new Map<string, { taskId: string; held: number }>();
+  private readonly resaleHeldAt = new Map<string, { taskId: string; held: number; since: Date }>();
 
   constructor(
     private readonly market: Market,
@@ -943,7 +944,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const resaleAt = decision.type === 'resale' ? decision.price : null;
     const slug = run.task.collection;
     if (decision.type === 'resale') {
-      this.resaleHeldAt.set(slug, { taskId: run.task.id, held: snapshot.held });
+      const earlier = this.resaleHeldAt.get(slug);
+      const stillUp = earlier?.taskId === run.task.id && earlier.held === snapshot.held;
+      this.resaleHeldAt.set(slug, {
+        taskId: run.task.id,
+        held: snapshot.held,
+        since: stillUp ? earlier.since : this.now(),
+      });
     }
     if (decision.type === 'bid' && this.resaleHeldAt.get(slug)?.taskId === run.task.id) {
       this.resaleHeldAt.delete(slug);
@@ -1089,6 +1096,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const heldAt = this.resaleHeldAt.get(slug);
     const setter = heldAt && this.runs.find((run) => run.task.id === heldAt.taskId);
     return !!heldAt && !!setter && (setter.held ?? 0) > heldAt.held;
+  }
+
+  /** Whether the collection's latest `resaleBid` offer bought `position`, not sold again yet. */
+  private boughtToResell(position: Position | undefined) {
+    if (!position || !this.resaleItemUnsold(position.slug)) return false;
+    const offer = this.resaleHeldAt.get(position.slug);
+    return offer !== undefined && position.boughtAt >= offer.since;
   }
 
   /** The collection's `ExitOfferRead`, read once a round (see `exitOfferReads`). */
@@ -1581,13 +1595,15 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (!exit) return undefined;
     const now = this.now();
     const dayKey = `${task.id}#${dayStart(now).toISOString()}`;
+    const position = this.positions.find(
+      (held) => held.slug === scope.slug && held.tokenId === scope.tokenId,
+    );
     const decision = decideExit({
       exit,
       minPrice: task.minPrice,
-      position: this.positions.find(
-        (position) => position.slug === scope.slug && position.tokenId === scope.tokenId,
-      ),
+      position,
       pricedByTrait,
+      boughtToResell: this.boughtToResell(position),
       ...exitMarket,
       ownTopBid: this.ownTopBid(task.collection, held),
       bidsFull: this.bidsFull(task.collection, held),

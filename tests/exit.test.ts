@@ -39,6 +39,7 @@ const decide = (overrides: Partial<Parameters<typeof decideExit>[0]> = {}) =>
     minPrice: eth('1.8'),
     position: positionOf(1),
     pricedByTrait: false,
+    boughtToResell: false,
     offer: offerOf(eth('2.35')),
     gasPrice: 0n,
     pendingTransaction: false,
@@ -160,6 +161,43 @@ describe('decideExit', () => {
       type: 'hold',
       reason: 'belowCost',
     });
+  });
+});
+
+describe('minProfit', () => {
+  const withMinProfit = { ...exit, minProfit: { percent: 2, hours: 72 } };
+  const decideWith = (overrides: Partial<Parameters<typeof decideExit>[0]> = {}) =>
+    decide({ exit: withMinProfit, ...overrides });
+
+  test('defaults to 2% over the cost for 72 hours', () => {
+    const [task] = tasksFileOf(
+      [listingTaskJson({ tokenId: undefined, bidExit: { minProfit: {} } })],
+      { lossLimits: LOSS_LIMITS },
+    ).tasks;
+    expect(task).toMatchObject({ bidExit: { minProfit: { percent: 2, hours: 72 } } });
+  });
+
+  test.each([
+    ['pays the margin, at once', { offer: offerOf(eth('2.346')) }, eth('2.346')],
+    [
+      'pays the cost once the hours are over',
+      { offer: offerOf(eth('2.3')), position: positionOf(72) },
+      eth('2.3'),
+    ],
+    [
+      'pays the cost of an item a resale offer bought',
+      { offer: offerOf(eth('2.3')), boughtToResell: true },
+      eth('2.3'),
+    ],
+  ])('sells when the offer %s', (_name, overrides, minProceeds) => {
+    expect(decideWith(overrides)).toMatchObject({ type: 'sell', reason: 'profit', minProceeds });
+  });
+
+  test.each([
+    ['a gain under the margin', { offer: offerOf(eth('2.346') - 1n), position: positionOf(71.9) }],
+    ['a stop loss past afterHours', { offer: offerOf(eth('2.28')), position: positionOf(24) }],
+  ])('holds %s within the hours', (_name, overrides) => {
+    expect(decideWith(overrides)).toEqual({ type: 'hold', reason: 'belowMinProfit' });
   });
 });
 

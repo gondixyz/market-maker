@@ -510,7 +510,7 @@ minus the royalties and fees a sale into it pays (on GONDI, the collection's req
 GONDI's sale fee). From that it takes the gas of the sale at the current price. For each held item
 it sells:
 
-- at once, when that pays at least what the item cost (a profit);
+- at once, when that pays at least what the item cost (a profit), or more with `minProfit` (below);
 - once the item has been held `afterHours` (default 6), when it loses at most `maxLossPercent`
   (default 1) of what the item cost (a stop loss), and only while the collection's bids can buy no
   more: every bid task on the collection is halted (disabled, filled, or stopped by a floor move),
@@ -519,6 +519,13 @@ it sells:
   balance, allowance or `exposureLimit` passes, so it does not count. While a bid can still buy,
   the item is only listed or sold at a profit. Set `maxLossPercent` to 0 to never
   sell at a loss, such as for a collection the bot holds one item of.
+
+`"minProfit": { "percent": 2, "hours": 72 }` asks for more at first: for the first `hours` an item is
+held (default 72), it sells into a bid only when that pays `percent` (default 2) over what it cost,
+royalties, fees and gas taken out. The stop loss waits for those hours too. After them the rules
+above apply as they are, so an item no buyer took can still leave at its cost. An item a `resaleBid`
+offer bought is left out, as that offer already priced its own margin in; a restart forgets which
+item that was, and holds it to `minProfit` like any other.
 
 It holds instead while one of the wallet's own bids on the collection is at or above the proceeds,
 which would buy the item back for more than it sold for. That counts the bid a task waiting on
