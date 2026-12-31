@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 
 import { decideExit, type ExitSale, rebuyCeiling, resalePrice, saleCooldowns } from './exit';
+import { highestOf } from './extremes';
 import {
   decideInventoryItem,
   decideListing,
@@ -748,12 +749,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
     );
     const listings = reads.flatMap((read) => (read.status === 'fulfilled' ? [read.value] : []));
     for (const position of positions) {
-      const floor = listings
+      const asks = listings
         .filter(
           ({ slug, listing }) => slug === position.slug && listing?.held.includes(position.tokenId),
         )
-        .map(({ listing }) => listing?.lowestCompetingAsk ?? 0n)
-        .reduce((highest, ask) => (ask > highest ? ask : highest), 0n);
+        .map(({ listing }) => listing?.lowestCompetingAsk ?? 0n);
+      const floor = highestOf([0n, ...asks]);
       if (floor > 0n) this.traitFloorsRead.set(itemKey(position), floor);
       else this.traitFloorsRead.delete(itemKey(position));
     }
@@ -1182,16 +1183,14 @@ export class Runner extends EventEmitter<RunnerEvents> {
       const itemListing = itemListings[index];
       const scope = { slug, tokenId };
       if (!held.includes(tokenId)) continue;
-      const itemMarket = itemListingMarket(listingMarket, tokenId, traitListings);
+      const { market: itemMarket, pricedByTrait } = itemListingMarket(
+        listingMarket,
+        tokenId,
+        traitListings,
+      );
       const exited =
         exitMarket &&
-        (await this.exitItem(
-          run.task,
-          scope,
-          exitMarket,
-          held.length,
-          itemMarket !== listingMarket,
-        ));
+        (await this.exitItem(run.task, scope, exitMarket, held.length, pricedByTrait));
       if (exited) exitMarket = undefined;
       if (exited?.status === 'sold') {
         const { venue, netPrice } = exited.offer;

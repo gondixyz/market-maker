@@ -1,4 +1,5 @@
 import { basisPoints, BPS, percentOf } from './basisPoints';
+import { lowestOf } from './extremes';
 import type { BidSnapshot } from './market';
 import {
   ceilToStep,
@@ -48,9 +49,6 @@ const ruleBidPrice = (rule: PricingRule, snapshot: BidSnapshot, minPrice: bigint
       return snapshot.competingBidLevels?.[rule.level - 1] ?? null;
   }
 };
-
-const lowestOf = (prices: bigint[]) =>
-  prices.reduce((lowest, price) => (price < lowest ? price : lowest));
 
 /**
  * The most the task may bid: `maxPrice`, or less under `maxFloorPercent` of the floor, under its

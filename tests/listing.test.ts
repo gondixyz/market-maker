@@ -314,33 +314,45 @@ describe('itemListingMarket', () => {
   });
 
   test.each([
-    ['an item without a listed trait', 2n, [traitListing(zombie, '12')], eth('10')],
-    ['an item with a trait listed higher', 1n, [traitListing(zombie, '12')], eth('12')],
-    ['an item with a trait listed lower', 1n, [traitListing(zombie, '8')], eth('10')],
+    ['an item without a listed trait', 2n, [traitListing(zombie, '12')], eth('10'), false],
+    ['an item with a trait listed higher', 1n, [traitListing(zombie, '12')], eth('12'), true],
+    ['an item with a trait listed lower', 1n, [traitListing(zombie, '8')], eth('10'), false],
+    [
+      'an item with a trait listed at the floor',
+      1n,
+      [traitListing(zombie, '10')],
+      eth('10'),
+      false,
+    ],
     [
       'an item with a trait nobody else lists, whose price is unknown',
       1n,
       [traitListing(zombie, null)],
       null,
+      true,
     ],
     [
       'an item with a trait nobody else lists and one listed',
       1n,
       [traitListing(zombie, null), traitListing(brim, '12')],
       eth('12'),
+      true,
     ],
     [
       'an item with two traits, the higher one',
       1n,
       [traitListing(zombie, '12'), traitListing(brim, '14')],
       eth('14'),
+      true,
     ],
-  ])('%s', (_name, tokenId, traitListings, ask) => {
-    expect(itemListingMarket(collection, tokenId, traitListings).lowestCompetingAsk).toBe(ask);
+  ])('%s', (_name, tokenId, traitListings, ask, pricedByTrait) => {
+    const item = itemListingMarket(collection, tokenId, traitListings);
+    expect(item.market.lowestCompetingAsk).toBe(ask);
+    expect(item.pricedByTrait).toBe(pricedByTrait);
   });
 
   test("takes the trait listing's venue and keeps the collection's bid", () => {
-    expect(itemListingMarket(collection, 1n, [traitListing(zombie, '12', true)])).toEqual({
+    expect(itemListingMarket(collection, 1n, [traitListing(zombie, '12', true)]).market).toEqual({
       lowestCompetingAsk: eth('12'),
       lowestCompetingAskOnGondi: true,
       bestCompetingBid: eth('9'),

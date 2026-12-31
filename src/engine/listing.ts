@@ -1,4 +1,5 @@
 import { basisPoints, BPS, percentOf } from './basisPoints';
+import { highestOf } from './extremes';
 import type { ListingMarket, ListingSnapshot, OwnListing, TraitListing } from './market';
 import { aboveBy, belowBy } from './reference';
 import type { ListingPricingRule, ListingTask } from './task';
@@ -33,21 +34,22 @@ export type ListingDecision =
   | { type: 'halt'; reason: 'filled' };
 
 /**
- * The market one held item is listed against. An item with none of `traitListings`' traits gets the
+ * The market one held item is listed against, and whether its traits price it rather than the
+ * collection's floor (`pricedByTrait`). An item with none of `traitListings`' traits gets the
  * collection's. One with any of them is priced by its traits: against the trait whose cheapest
  * other listing is highest, or the collection's floor when that is higher still, since a buyer
  * after the trait cannot get it cheaper. When none of its traits has another listing, its price is
  * unknown rather than the collection's floor, so the market has no competing ask and the listing
  * waits (or asks `maxPrice` with `undercut`) instead of dropping to the floor, which it could not
- * take back.
+ * take back; it still counts as priced by its traits.
  */
 export const itemListingMarket = (
   market: ListingMarket,
   tokenId: bigint,
   traitListings: TraitListing[],
-): ListingMarket => {
+): { market: ListingMarket; pricedByTrait: boolean } => {
   const held = traitListings.filter((listing) => listing.held.includes(tokenId));
-  if (held.length === 0) return market;
+  if (held.length === 0) return { market, pricedByTrait: false };
   const highest = held
     .filter((listing) => listing.lowestCompetingAsk !== null)
     .sort((first, second) =>
@@ -55,14 +57,20 @@ export const itemListingMarket = (
     )
     .at(0);
   if (!highest)
-    return { ...market, lowestCompetingAsk: null, lowestCompetingAskOnGondi: undefined };
+    return {
+      market: { ...market, lowestCompetingAsk: null, lowestCompetingAskOnGondi: undefined },
+      pricedByTrait: true,
+    };
   const traitAsk = highest.lowestCompetingAsk ?? 0n;
   return market.lowestCompetingAsk !== null && market.lowestCompetingAsk >= traitAsk
-    ? market
+    ? { market, pricedByTrait: false }
     : {
-        ...market,
-        lowestCompetingAsk: traitAsk,
-        lowestCompetingAskOnGondi: highest.lowestCompetingAskOnGondi,
+        market: {
+          ...market,
+          lowestCompetingAsk: traitAsk,
+          lowestCompetingAskOnGondi: highest.lowestCompetingAskOnGondi,
+        },
+        pricedByTrait: true,
       };
 };
 
@@ -188,7 +196,7 @@ const listingFloor = (
   if (task.behindGondi && snapshot.lowestCompetingAskOnGondi && snapshot.lowestCompetingAsk) {
     floors.push(aboveBy(snapshot.lowestCompetingAsk, task.behindGondi.percent));
   }
-  return floors.reduce((highest, floor) => (floor > highest ? floor : highest));
+  return highestOf(floors);
 };
 
 /**
